@@ -1,0 +1,16 @@
+export const IPC = {
+  bootstrap: 'app:bootstrap',
+  chooseLibrary: 'library:choose',
+  rescanLibrary: 'library:rescan',
+  getChapter: 'chapter:get',
+  saveChapter: 'chapter:save',
+  listVersions: 'chapter:versions',
+  getVersion: 'chapter:version-get',
+  restoreVersion: 'chapter:restore-version',
+  finalizeChapter: 'chapter:finalize',
+  setBookTitle: 'book:set-title',
+  setRead: 'progress:set-read',
+  recordPosition: 'progress:record-position',
+  updateUi: 'ui:update',
+  libraryUpdated: 'library:updated',
+} as const;
