@@ -1,6 +1,7 @@
 export const IPC = {
   bootstrap: 'app:bootstrap',
-  chooseLibrary: 'library:choose',
+  addLibrary: 'library:add',
+  removeLibraryRoot: 'library:remove-root',
   rescanLibrary: 'library:rescan',
   getChapter: 'chapter:get',
   saveChapter: 'chapter:save',
@@ -9,6 +10,8 @@ export const IPC = {
   restoreVersion: 'chapter:restore-version',
   finalizeChapter: 'chapter:finalize',
   setBookTitle: 'book:set-title',
+  removeBook: 'book:remove-from-library',
+  restoreBook: 'book:restore-to-library',
   setRead: 'progress:set-read',
   recordPosition: 'progress:record-position',
   updateUi: 'ui:update',

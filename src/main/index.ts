@@ -77,26 +77,30 @@ function createWindow(): BrowserWindow {
 function registerIpc(appService: AppService): void {
   ipcMain.handle(IPC.bootstrap, () => appService.getBootstrap());
 
-  ipcMain.handle(IPC.chooseLibrary, async () => {
+  ipcMain.handle(IPC.addLibrary, async () => {
     const options: Electron.OpenDialogOptions = {
-      title: '选择小说书库文件夹',
-      buttonLabel: '使用此文件夹',
-      properties: ['openDirectory'],
+      title: '添加小说书库文件夹',
+      buttonLabel: '添加此文件夹',
+      properties: ['openDirectory', 'multiSelections'],
     };
     const result = mainWindow
       ? await dialog.showOpenDialog(mainWindow, options)
       : await dialog.showOpenDialog(options);
     if (result.canceled || result.filePaths.length === 0) {
-      return { canceled: true };
+      return { canceled: true, added: [], skipped: [] };
     }
-    const library = await appService.switchLibrary(result.filePaths[0]);
-    return {
-      canceled: false,
-      library,
-      state: appService.getBootstrap().state,
-      watching: true,
-    };
+    return appService.addLibraryRoots(result.filePaths);
   });
+
+  ipcMain.handle(IPC.removeLibraryRoot, (_event, rootPath: unknown) =>
+    appService.removeLibraryRoot(rootPath),
+  );
+
+  ipcMain.handle(IPC.removeBook, (_event, bookId: unknown) => appService.removeBook(bookId));
+
+  ipcMain.handle(IPC.restoreBook, (_event, bookPath: unknown) =>
+    appService.restoreBook(bookPath),
+  );
 
   ipcMain.handle(IPC.rescanLibrary, () => appService.rescan());
 

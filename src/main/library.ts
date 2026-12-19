@@ -1,7 +1,14 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { BookMeta, ChapterExt, ChapterMeta, LibrarySnapshot } from '../shared/types';
+import type {
+  BookMeta,
+  ChapterExt,
+  ChapterMeta,
+  LibraryRootInfo,
+  LibrarySnapshot,
+  RemovedBook,
+} from '../shared/types';
 import { decodeTextBuffer } from './encoding';
 
 const CHAPTER_EXTS = new Set<ChapterExt>(['txt', 'md']);
@@ -61,6 +68,28 @@ const BACK_RE = /^(尾声|后记|终章|番外|附录|结语)/;
 
 export function naturalCompare(a: string, b: string): number {
   return collator.compare(a, b);
+}
+
+/**
+ * 书架排序：按加入书架的时间从早到晚。
+ * 同一批首次扫描到的作品 addedAt 相同，再按目录创建时间、书名、路径稳定排序。
+ */
+export function compareBookAddedOrder(a: BookMeta, b: BookMeta): number {
+  if (a.addedAt !== b.addedAt) return a.addedAt - b.addedAt;
+  if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+  return naturalCompare(a.title, b.title) || naturalCompare(a.path, b.path);
+}
+
+/** 读取作品目录的创建时间（毫秒时间戳）；文件系统取不到 creation time 时退回 ctime，再不行返回 0 */
+async function readBookFolderCreatedAt(bookDir: string): Promise<number> {
+  try {
+    const stat = await fs.stat(bookDir);
+    if (Number.isFinite(stat.birthtimeMs) && stat.birthtimeMs > 0) return stat.birthtimeMs;
+    if (Number.isFinite(stat.ctimeMs) && stat.ctimeMs > 0) return stat.ctimeMs;
+    return 0;
+  } catch {
+    return 0;
+  }
 }
 
 /** 解析阿拉伯数字或中文数字（十二、二十三、一百零三、两千…） */
@@ -134,6 +163,12 @@ function sha1(buffer: Buffer): string {
   return createHash('sha1').update(buffer).digest('hex');
 }
 
+/** 全局唯一的书籍 id：目录名@书籍绝对路径哈希（多个书库出现同名目录也不会冲突） */
+function makeBookId(dirName: string, bookDir: string): string {
+  const hash = createHash('sha1').update(path.resolve(bookDir)).digest('hex').slice(0, 8);
+  return `${dirName}@${hash}`;
+}
+
 export function countChars(text: string): number {
   let count = 0;
   for (const ch of text) {
@@ -146,7 +181,7 @@ function isIgnoredName(name: string): boolean {
   return name.startsWith('.') || name.startsWith('~') || name.toLowerCase().endsWith('.tmp');
 }
 
-async function scanBook(bookDir: string, id: string): Promise<BookMeta | null> {
+async function scanBook(bookDir: string, dirName: string, root: string): Promise<BookMeta | null> {
   let entries;
   try {
     entries = await fs.readdir(bookDir, { withFileTypes: true });
@@ -222,10 +257,13 @@ async function scanBook(bookDir: string, id: string): Promise<BookMeta | null> {
   const wordCount = chapters.reduce((sum, ch) => sum + ch.wordCount, 0);
   const updatedAt = chapters.reduce((max, ch) => Math.max(max, ch.mtimeMs), 0);
   const customTitle = await readCustomBookTitle(bookDir);
+  const createdAt = await readBookFolderCreatedAt(bookDir);
 
   return {
-    id,
-    title: customTitle ?? id,
+    id: makeBookId(dirName, bookDir),
+    dirName,
+    root,
+    title: customTitle ?? dirName,
     customTitle: customTitle !== null,
     path: bookDir,
     chapters,
@@ -233,17 +271,26 @@ async function scanBook(bookDir: string, id: string): Promise<BookMeta | null> {
     wordCount,
     finalizedCount: chapters.filter((ch) => ch.finalized).length,
     updatedAt,
+    addedAt: createdAt,
+    createdAt,
   };
 }
 
-export async function scanLibrary(root: string, watching = false): Promise<LibrarySnapshot> {
-  const base: LibrarySnapshot = {
+export interface LibraryRootScan {
+  root: string;
+  name: string;
+  exists: boolean;
+  error?: string;
+  books: BookMeta[];
+}
+
+/** 扫描单个书库目录（书籍 id 为全局唯一 id，与书库路径绑定） */
+export async function scanLibraryRoot(root: string): Promise<LibraryRootScan> {
+  const base: LibraryRootScan = {
     root,
     name: path.basename(root) || root,
-    books: [],
-    scannedAt: Date.now(),
     exists: false,
-    watching,
+    books: [],
   };
 
   try {
@@ -270,21 +317,70 @@ export async function scanLibrary(root: string, watching = false): Promise<Libra
 
     const books: BookMeta[] = [];
     for (const dirName of bookDirs) {
-      const book = await scanBook(path.join(root, dirName), dirName);
+      const book = await scanBook(path.join(root, dirName), dirName, root);
       if (book) books.push(book);
     }
 
     // 书库根目录本身就是一本书（直接放着 .txt/.md 章节）时的兜底
     if (books.length === 0) {
       const rootName = path.basename(root) || '书库';
-      const selfBook = await scanBook(root, rootName);
+      const selfBook = await scanBook(root, rootName, root);
       if (selfBook) books.push(selfBook);
     }
 
-    books.sort((a, b) => naturalCompare(a.title, b.title));
+    books.sort(compareBookAddedOrder);
     return { ...base, exists: true, books };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { ...base, exists: true, error: `扫描书库失败：${message}` };
   }
+}
+
+/** 合并多个书库目录的扫描结果：按绝对路径去重、过滤已移除作品、按加入书架时间先后排序 */
+export function mergeRootScans(
+  scans: LibraryRootScan[],
+  removedBooks: RemovedBook[],
+  watchersActive: boolean,
+): LibrarySnapshot {
+  const roots: LibraryRootInfo[] = scans.map((scan) => ({
+    path: scan.root,
+    name: scan.name,
+    exists: scan.exists,
+    error: scan.error,
+    bookCount: 0,
+    watching: watchersActive && scan.exists && !scan.error,
+  }));
+
+  const removedPaths = new Set(removedBooks.map((item) => path.resolve(item.path)));
+  const seenPaths = new Set<string>();
+  const books: BookMeta[] = [];
+  for (const scan of scans) {
+    if (!scan.exists) continue;
+    for (const book of scan.books) {
+      const resolved = path.resolve(book.path);
+      if (removedPaths.has(resolved) || seenPaths.has(resolved)) continue;
+      seenPaths.add(resolved);
+      books.push(book);
+    }
+  }
+  books.sort(compareBookAddedOrder);
+
+  for (const info of roots) {
+    const rootPath = path.resolve(info.path);
+    info.bookCount = books.filter((book) => path.resolve(book.root) === rootPath).length;
+  }
+
+  const usable = roots.filter((info) => info.exists && !info.error);
+  return {
+    roots,
+    root: roots[0]?.path ?? '',
+    name: roots[0]?.name ?? '',
+    books,
+    scannedAt: Date.now(),
+    exists: usable.length > 0,
+    ...(roots.length > 0 && usable.length === 0
+      ? { error: roots.find((info) => info.error)?.error ?? '书库文件夹不可用' }
+      : {}),
+    watching: roots.some((info) => info.watching),
+  };
 }

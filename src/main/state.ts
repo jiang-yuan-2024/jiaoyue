@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { BookProgress, PageMode, PersistedState } from '../shared/types';
+import type { BookProgress, PageMode, PersistedState, RemovedBook } from '../shared/types';
 
 const PAGE_MODES: PageMode[] = ['auto', 'flow', 1, 2, 3];
 
@@ -24,12 +24,45 @@ export function normalizePageMode(mode: unknown): PageMode {
 export function createDefaultState(): PersistedState {
   return {
     version: 1,
-    libraryRoot: null,
+    libraryRoots: [],
+    librariesInitialized: false,
     lastBookId: null,
     pageMode: 'auto',
     zoom: 1,
     books: {},
+    removedBooks: [],
+    bookAddedAt: {},
   };
+}
+
+function sanitizeBookAddedAt(raw: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!isRecord(raw)) return out;
+  for (const [key, value] of Object.entries(raw)) {
+    if (!key.trim()) continue;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) continue;
+    out[path.resolve(key)] = value;
+  }
+  return out;
+}
+
+function sanitizeRemovedBooks(raw: unknown): RemovedBook[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RemovedBook[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!isRecord(item) || typeof item.path !== 'string' || !item.path.trim()) continue;
+    const resolved = path.resolve(item.path);
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    out.push({
+      path: resolved,
+      title: typeof item.title === 'string' && item.title.trim() ? item.title : path.basename(resolved),
+      root: typeof item.root === 'string' && item.root.trim() ? path.resolve(item.root) : '',
+      removedAt: typeof item.removedAt === 'number' && Number.isFinite(item.removedAt) ? item.removedAt : 0,
+    });
+  }
+  return out;
 }
 
 function sanitizeBookProgress(raw: unknown): BookProgress {
@@ -51,7 +84,24 @@ export function sanitizeState(raw: unknown): PersistedState {
   const state = createDefaultState();
   if (!isRecord(raw)) return state;
 
-  state.libraryRoot = typeof raw.libraryRoot === 'string' && raw.libraryRoot ? raw.libraryRoot : null;
+  // 兼容旧版单书库 state.json：只有 libraryRoot 字段；新版写 libraryRoots 数组
+  const roots: string[] = [];
+  if (Array.isArray(raw.libraryRoots)) {
+    for (const item of raw.libraryRoots) {
+      if (typeof item !== 'string' || !item.trim()) continue;
+      const resolved = path.resolve(item);
+      if (!roots.includes(resolved)) roots.push(resolved);
+    }
+    state.librariesInitialized = typeof raw.librariesInitialized === 'boolean' ? raw.librariesInitialized : true;
+  } else if (typeof raw.libraryRoot === 'string' && raw.libraryRoot.trim()) {
+    roots.push(path.resolve(raw.libraryRoot));
+    state.librariesInitialized = true;
+  } else {
+    state.librariesInitialized = raw.librariesInitialized === true;
+  }
+  state.libraryRoots = roots;
+  state.removedBooks = sanitizeRemovedBooks(raw.removedBooks);
+  state.bookAddedAt = sanitizeBookAddedAt(raw.bookAddedAt);
   state.lastBookId = typeof raw.lastBookId === 'string' && raw.lastBookId ? raw.lastBookId : null;
   state.pageMode = normalizePageMode(raw.pageMode);
   state.zoom = clampZoom(raw.zoom);

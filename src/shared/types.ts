@@ -18,8 +18,12 @@ export interface ChapterMeta {
 }
 
 export interface BookMeta {
-  /** 书目录名（书库内唯一；改名只改显示书名，不改目录名） */
+  /** 全局唯一 id：目录名@书籍绝对路径哈希（多书库下也不会冲突；改名只改显示书名，不改目录名） */
   id: string;
+  /** 书目录名（书库内唯一；改名只改显示书名，不改目录名） */
+  dirName: string;
+  /** 所属书库目录（绝对路径） */
+  root: string;
   /** 显示书名：优先取书目录下 title.txt 的自定义书名，否则为目录名 */
   title: string;
   /** 书目录里存在有效的 title.txt（书名被自定义过） */
@@ -30,14 +34,34 @@ export interface BookMeta {
   wordCount: number;
   finalizedCount: number;
   updatedAt: number;
+  /** 加入书架的时间（首次被扫描到的时间戳，持久化在 state.bookAddedAt；书架按它从早到晚排序） */
+  addedAt: number;
+  /** 作品目录创建时间（毫秒时间戳；同一批加入时的次级排序依据，取不到为 0） */
+  createdAt: number;
+}
+
+export interface LibraryRootInfo {
+  /** 书库目录绝对路径 */
+  path: string;
+  name: string;
+  exists: boolean;
+  error?: string;
+  /** 该书库目录下当前显示的作品数（已排除移除项） */
+  bookCount: number;
+  watching: boolean;
 }
 
 export interface LibrarySnapshot {
+  /** 全部书库目录（按添加顺序） */
+  roots: LibraryRootInfo[];
+  /** 第一个书库目录的路径；没有书库目录时为空字符串（兼容旧字段） */
   root: string;
   name: string;
   books: BookMeta[];
   scannedAt: number;
+  /** 是否至少有一个可用的书库目录 */
   exists: boolean;
+  /** 没有任何可用书库目录时的错误说明 */
   error?: string;
   watching: boolean;
 }
@@ -49,13 +73,31 @@ export interface BookProgress {
   lastOpenedAt: number | null;
 }
 
+/** 已从书库移除的作品：只隐藏，不删文件；可在设置里重新加入 */
+export interface RemovedBook {
+  /** 作品目录绝对路径 */
+  path: string;
+  /** 移除时的显示书名 */
+  title: string;
+  /** 当时所属的书库目录绝对路径 */
+  root: string;
+  removedAt: number;
+}
+
 export interface PersistedState {
   version: 1;
-  libraryRoot: string | null;
+  /** 多个书库目录（按添加顺序，去重） */
+  libraryRoots: string[];
+  /** 是否已经初始化过书库列表（用于区分“首次启动”和“用户移除了全部书库”） */
+  librariesInitialized: boolean;
   lastBookId: string | null;
   pageMode: PageMode;
   zoom: number;
   books: Record<string, BookProgress>;
+  /** 被用户从书库移除的作品（文件仍在磁盘上） */
+  removedBooks: RemovedBook[];
+  /** 作品目录绝对路径 → 首次加入书架的时间戳；用于书架按添加时间先后排序（记录后不再变化） */
+  bookAddedAt: Record<string, number>;
 }
 
 export interface BootstrapPayload {
@@ -65,11 +107,44 @@ export interface BootstrapPayload {
   watching: boolean;
 }
 
-export interface ChooseLibraryResult {
+export interface AddLibraryResult {
   canceled: boolean;
+  /** 本次新添加的书库目录 */
+  added: string[];
+  /** 已在书库列表里而跳过的目录 */
+  skipped: string[];
   library?: LibrarySnapshot;
   state?: PersistedState;
   watching?: boolean;
+  error?: string;
+}
+
+export interface RemoveLibraryRootResult {
+  ok: boolean;
+  removed?: string;
+  library?: LibrarySnapshot;
+  state?: PersistedState;
+  error?: string;
+}
+
+export interface RemoveBookResult {
+  ok: boolean;
+  title?: string;
+  path?: string;
+  library?: LibrarySnapshot;
+  state?: PersistedState;
+  error?: string;
+}
+
+export interface RestoreBookResult {
+  ok: boolean;
+  /** 重新加入后是否已在书架上找到该作品 */
+  restored?: boolean;
+  title?: string;
+  path?: string;
+  library?: LibrarySnapshot;
+  state?: PersistedState;
+  error?: string;
 }
 
 export interface ChapterContent {
@@ -163,7 +238,12 @@ export interface UiPrefs {
 
 export interface JiaoyueApi {
   bootstrap(): Promise<BootstrapPayload>;
-  chooseLibrary(): Promise<ChooseLibraryResult>;
+  /** 打开文件夹选择框，把新目录追加到书库列表（可一次选多个；不清空已有书架） */
+  addLibrary(): Promise<AddLibraryResult>;
+  removeLibraryRoot(rootPath: string): Promise<RemoveLibraryRootResult>;
+  /** 从书库移除作品：只隐藏，不删除文件 */
+  removeBook(bookId: string): Promise<RemoveBookResult>;
+  restoreBook(bookPath: string): Promise<RestoreBookResult>;
   rescanLibrary(): Promise<LibrarySnapshot>;
   getChapter(bookId: string, chapterId: string): Promise<ChapterContent>;
   saveChapter(

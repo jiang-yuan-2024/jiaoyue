@@ -226,7 +226,7 @@ export function ReviewPage() {
         ? `当前正文与 定稿/${chapterMeta?.fileName ?? ''} 不一致：点击用当前正文替换定稿副本（正文不受影响）`
         : finalized
           ? `已存入 定稿/${chapterMeta?.fileName ?? ''}，与当前正文一致；定稿后正文仍可继续修改，修改后再次点击“定稿”即可替换该副本`
-          : `把当前章节复制到 书库/${book.id}/定稿/ 文件夹；有未保存的修改会先保存；之后仍可继续修改正文`;
+          : `把当前章节复制到 书库/${book.dirName}/定稿/ 文件夹；有未保存的修改会先保存；之后仍可继续修改正文`;
 
   return (
     <div className="review-app" data-testid="review-app">
@@ -241,7 +241,7 @@ export function ReviewPage() {
         </div>
 
         <div className="book-head">
-          <div className={`mini-cover cover-c${coverPaletteIndex(book.id) + 1}`}>
+          <div className={`mini-cover cover-c${coverPaletteIndex(book.dirName) + 1}`}>
             <span>{Array.from(book.title).slice(0, 2).join('')}</span>
           </div>
           <div className="book-head-info">

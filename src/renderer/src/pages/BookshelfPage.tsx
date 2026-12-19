@@ -5,6 +5,7 @@ import {
   IconEdit,
   IconFinal,
   IconPlus,
+  IconRemove,
   IconSearch,
   IconSettings,
   IconShelf,
@@ -52,8 +53,9 @@ function computeTotals(library: LibrarySnapshot, persisted: ReturnType<typeof us
   return totals;
 }
 
-function compareTitle(a: string, b: string): number {
-  return a.localeCompare(b, 'zh-CN', { numeric: true, sensitivity: 'base' });
+function baseNameOf(target: string): string {
+  const parts = target.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? target;
 }
 
 interface CardModel {
@@ -66,15 +68,19 @@ function BookCard({
   progress,
   active,
   hits,
+  sourceName,
   onOpen,
   onRename,
+  onRemove,
 }: {
   book: BookMeta;
   progress: BookProgress | undefined;
   active: boolean;
   hits: string[] | null;
+  sourceName: string | null;
   onOpen: () => void;
   onRename: () => void;
+  onRemove: () => void;
 }) {
   const readCount = bookReadCount(book, progress);
   const allRead = book.chapterCount > 0 && readCount === book.chapterCount;
@@ -97,7 +103,7 @@ function BookCard({
       : progress?.lastOpenedAt
         ? '继续审阅'
         : '开始审阅';
-  const palette = coverPaletteIndex(book.id) + 1;
+  const palette = coverPaletteIndex(book.dirName) + 1;
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Enter' || event.key === ' ') {
@@ -113,6 +119,8 @@ function BookCard({
       tabIndex={0}
       data-testid="book-card"
       data-book-id={book.id}
+      data-book-dir={book.dirName}
+      data-book-root={book.root}
       onClick={onOpen}
       onKeyDown={handleKeyDown}
     >
@@ -136,6 +144,22 @@ function BookCard({
         >
           <IconEdit />
         </button>
+        <button
+          type="button"
+          className="book-remove-btn"
+          data-testid="remove-book"
+          title="从书库移除（不删除文件）"
+          aria-label={`从书库移除《${book.title}》（不删除文件）`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onRemove();
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+          }}
+        >
+          <IconRemove />
+        </button>
       </div>
       <div className="book-info">
         <div className="book-toprow">
@@ -146,9 +170,14 @@ function BookCard({
         <div className="book-meta">
           分章 {bookFormatLabel(book)} · {book.chapterCount} 章 · {formatWordCount(book.wordCount)}
         </div>
+        {sourceName && (
+          <div className="book-source" data-testid="book-source" title={book.root}>
+            书库 · {sourceName}
+          </div>
+        )}
         {book.customTitle && (
           <div className="book-dir" data-testid="book-dir" title="书名来自该目录下的 title.txt">
-            目录原名 · {book.id}
+            目录原名 · {book.dirName}
           </div>
         )}
         {hits && hits.length > 0 && (
@@ -193,14 +222,22 @@ function BookCard({
   );
 }
 
-function SettingsModal() {
+function SettingsModal({
+  onRequestRemoveRoot,
+}: {
+  onRequestRemoveRoot: (rootPath: string) => void;
+}) {
   const library = useApp((state) => state.library)!;
   const persisted = useApp((state) => state.persisted);
   const busy = useApp((state) => state.busy);
   const rescan = useApp((state) => state.rescan);
-  const chooseLibrary = useApp((state) => state.chooseLibrary);
+  const addLibrary = useApp((state) => state.addLibrary);
+  const restoreBook = useApp((state) => state.restoreBook);
   const setSettingsOpen = useApp((state) => state.setSettingsOpen);
   const totals = computeTotals(library, persisted);
+  const roots = library.roots ?? [];
+  const usableCount = roots.filter((root) => root.exists && !root.error).length;
+  const removed = persisted?.removedBooks ?? [];
 
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
@@ -217,7 +254,13 @@ function SettingsModal() {
         if (event.target === event.currentTarget) setSettingsOpen(false);
       }}
     >
-      <div className="modal" role="dialog" aria-modal="true" aria-label="书库设置">
+      <div
+        className="modal settings-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="书库设置"
+        data-testid="settings-modal"
+      >
         <div className="modal-head">
           <div>
             <div className="eyebrow">书库</div>
@@ -228,24 +271,62 @@ function SettingsModal() {
             className="modal-close"
             onClick={() => setSettingsOpen(false)}
             aria-label="关闭设置"
+            data-testid="settings-close"
           >
             ×
           </button>
         </div>
         <div className="modal-rows">
-          <div className="mrow">
-            <span>书库路径</span>
-            <code>{library.root}</code>
+          <div className="mrow root-row">
+            <span>书库目录</span>
+            <div className="root-list" data-testid="library-root-list">
+              {roots.length === 0 && <div className="root-empty">还没有添加书库文件夹</div>}
+              {roots.map((root) => {
+                const ok = root.exists && !root.error;
+                return (
+                  <div
+                    className={`root-item${ok ? '' : ' bad'}`}
+                    key={root.path}
+                    data-testid="library-root-item"
+                    data-root={root.path}
+                  >
+                    <div className="root-main">
+                      <div className="root-line">
+                        <b className={ok ? 'ok' : 'warn'}>
+                          <span className={`live-dot${ok && root.watching ? '' : ' off'}`} />
+                          {root.name || root.path}
+                        </b>
+                        <span className="root-meta">
+                          {ok ? `${root.bookCount} 部作品` : root.error ?? '路径不可用'}
+                        </span>
+                      </div>
+                      <code>{root.path}</code>
+                    </div>
+                    <button
+                      type="button"
+                      className="root-remove"
+                      data-testid="remove-library-root"
+                      title="从书库列表移除该目录（不删除文件）"
+                      onClick={() => onRequestRemoveRoot(root.path)}
+                    >
+                      移除目录
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
           <div className="mrow">
             <span>连接状态</span>
-            <b className={library.exists ? 'ok' : 'warn'}>
-              <span className={`live-dot${library.exists && library.watching ? '' : ' off'}`} />
-              {!library.exists
-                ? '路径不可用'
-                : library.watching
-                  ? '监听中 · 外部改动自动刷新'
-                  : '已连接 · 未监听'}
+            <b className={usableCount > 0 ? 'ok' : 'warn'}>
+              <span className={`live-dot${usableCount > 0 && library.watching ? '' : ' off'}`} />
+              {roots.length === 0
+                ? '尚未添加书库目录'
+                : usableCount === 0
+                  ? '书库目录不可用'
+                  : library.watching
+                    ? `${usableCount} 个目录监听中 · 外部改动自动刷新`
+                    : '已连接 · 未监听'}
             </b>
           </div>
           <div className="mrow">
@@ -258,6 +339,38 @@ function SettingsModal() {
               {totals.books} 部作品 · {totals.chapters} 章 · 已读 {totals.read} · 已定稿 {totals.finalized}
             </span>
           </div>
+          {removed.length > 0 && (
+            <div className="mrow removed-row">
+              <span>已移除作品</span>
+              <div className="removed-list" data-testid="removed-book-list">
+                {removed.map((item) => (
+                  <div
+                    className="removed-item"
+                    key={item.path}
+                    data-testid="removed-book-item"
+                    data-path={item.path}
+                  >
+                    <div className="removed-main">
+                      <b>{item.title}</b>
+                      <code>{item.path}</code>
+                    </div>
+                    <button
+                      type="button"
+                      className="root-remove restore"
+                      data-testid="restore-book"
+                      title="重新加入书架（不移动、不改动文件）"
+                      onClick={() => void restoreBook(item.path)}
+                    >
+                      重新加入
+                    </button>
+                  </div>
+                ))}
+                <div className="removed-hint">
+                  只从书架隐藏，文件仍在原目录，未删除；重新加入后阅读进度保留。
+                </div>
+              </div>
+            </div>
+          )}
         </div>
         <div className="modal-actions">
           <button
@@ -271,15 +384,119 @@ function SettingsModal() {
           <button
             type="button"
             className="btn-primary"
-            onClick={() => void chooseLibrary()}
+            data-testid="settings-add-library"
+            onClick={() => void addLibrary()}
             disabled={busy}
           >
-            更换书库文件夹…
+            <IconPlus />
+            添加书库文件夹…
           </button>
         </div>
         <p className="modal-note">
-          书库规则：每本书一个文件夹，章节为 .txt / .md 文件；“定稿”子文件夹、title.txt 与 *.bak 备份不会当作章节。书名可用书卡上的铅笔按钮修改，新书名保存在书目录的 title.txt 里，不改文件夹名。已读进度保存在本机，不写入小说文件。
+          可以添加多个书库文件夹，书架会汇总显示所有目录里的作品；继续添加新目录不会清空已有书架。移除作品或移除目录只会从书架隐藏，不会删除任何文件——单本移除后可在上方“已移除作品”里重新加入。书库规则：每本书一个文件夹，章节为 .txt / .md 文件；“定稿”子文件夹、title.txt 与 *.bak 备份不会当作章节。
         </p>
+      </div>
+    </div>
+  );
+}
+
+type RemoveTarget =
+  | { kind: 'book'; book: BookMeta }
+  | { kind: 'root'; path: string; name: string };
+
+function RemoveConfirmModal({
+  target,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  target: RemoveTarget;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape' && !busy) onCancel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [busy, onCancel]);
+
+  const isBook = target.kind === 'book';
+  return (
+    <div
+      className="modal-mask"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !busy) onCancel();
+      }}
+    >
+      <div
+        className="modal confirm-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={isBook ? '从书库移除作品' : '移除书库目录'}
+        data-testid="remove-confirm-dialog"
+      >
+        <div className="modal-head">
+          <div>
+            <div className="eyebrow">{isBook ? '从书库移除' : '书库目录'}</div>
+            <h2>{isBook ? `移除《${target.book.title}》？` : '移除书库目录？'}</h2>
+          </div>
+          <button
+            type="button"
+            className="modal-close"
+            onClick={onCancel}
+            disabled={busy}
+            aria-label="关闭"
+          >
+            ×
+          </button>
+        </div>
+        <div className="modal-rows">
+          {isBook ? (
+            <>
+              <div className="mrow">
+                <span>作品目录</span>
+                <code>{target.book.path}</code>
+              </div>
+              <div className="mrow">
+                <span>所在书库</span>
+                <code>{target.book.root}</code>
+              </div>
+            </>
+          ) : (
+            <div className="mrow">
+              <span>书库目录</span>
+              <code>{target.path}</code>
+            </div>
+          )}
+        </div>
+        <p className="modal-note">
+          {isBook
+            ? '只会从书架移除这本书，不会删除磁盘上的任何文件，也不会修改作品目录。之后可在「设置 → 已移除的作品」里重新加入，阅读进度会保留。'
+            : `只会把这个目录从书库列表移除，目录下的作品会从书架隐藏，不会删除磁盘上的任何文件。需要时可以再次添加该目录：${target.path}`}
+        </p>
+        <div className="modal-actions">
+          <button
+            type="button"
+            className="btn-ghost"
+            onClick={onCancel}
+            disabled={busy}
+            data-testid="remove-confirm-cancel"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn-danger"
+            onClick={onConfirm}
+            disabled={busy}
+            data-testid="remove-confirm-ok"
+          >
+            {busy ? '处理中…' : isBook ? '移除（不删文件）' : '移除目录（不删文件）'}
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -305,15 +522,15 @@ function RenameModal({ book, onClose }: { book: BookMeta; onClose: () => void })
   }, [onClose]);
 
   const trimmed = value.trim();
-  const sameAsDir = trimmed === book.id;
+  const sameAsDir = trimmed === book.dirName;
   const hint =
     trimmed.length === 0
-      ? `留空保存：删除 title.txt，恢复显示目录名「${book.id}」`
+      ? `留空保存：删除 title.txt，恢复显示目录名「${book.dirName}」`
       : sameAsDir
         ? book.customTitle
-          ? `与目录名相同：保存后会删除 title.txt，恢复显示目录名「${book.id}」`
-          : `当前就是目录名；输入新书名再保存，会写入 ${book.id}/title.txt，目录名保持不变`
-        : `保存后写入 ${book.id}/title.txt，目录名保持不变`;
+          ? `与目录名相同：保存后会删除 title.txt，恢复显示目录名「${book.dirName}」`
+          : `当前就是目录名；输入新书名再保存，会写入 ${book.dirName}/title.txt，目录名保持不变`
+        : `保存后写入 ${book.dirName}/title.txt，目录名保持不变`;
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -357,7 +574,11 @@ function RenameModal({ book, onClose }: { book: BookMeta; onClose: () => void })
         <div className="modal-rows">
           <div className="mrow">
             <span>作品目录</span>
-            <code>{book.id}</code>
+            <code>{book.dirName}</code>
+          </div>
+          <div className="mrow">
+            <span>所在书库</span>
+            <code>{book.root}</code>
           </div>
           <div className="mrow rename-row">
             <span>显示书名</span>
@@ -368,7 +589,7 @@ function RenameModal({ book, onClose }: { book: BookMeta; onClose: () => void })
               data-testid="rename-input"
               value={value}
               maxLength={120}
-              placeholder={book.id}
+              placeholder={book.dirName}
               spellCheck={false}
               autoComplete="off"
               aria-label="新的书名"
@@ -417,13 +638,31 @@ export function BookshelfPage() {
   const setShelfQuery = useApp((state) => state.setShelfQuery);
   const setSettingsOpen = useApp((state) => state.setSettingsOpen);
   const openBook = useApp((state) => state.openBook);
-  const chooseLibrary = useApp((state) => state.chooseLibrary);
+  const addLibrary = useApp((state) => state.addLibrary);
+  const removeBook = useApp((state) => state.removeBook);
+  const removeLibraryRoot = useApp((state) => state.removeLibraryRoot);
   const rescan = useApp((state) => state.rescan);
   const searchRef = useRef<HTMLInputElement>(null);
   const [renameTarget, setRenameTarget] = useState<string | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<RemoveTarget | null>(null);
+  const [removing, setRemoving] = useState(false);
   const renameBookMeta = renameTarget
     ? library.books.find((book) => book.id === renameTarget) ?? null
     : null;
+
+  const handleConfirmRemove = async () => {
+    if (!removeTarget || removing) return;
+    setRemoving(true);
+    try {
+      const ok =
+        removeTarget.kind === 'book'
+          ? await removeBook(removeTarget.book.id)
+          : await removeLibraryRoot(removeTarget.path);
+      if (ok) setRemoveTarget(null);
+    } finally {
+      setRemoving(false);
+    }
+  };
 
   useEffect(() => {
     if (nav === 'search') {
@@ -448,10 +687,9 @@ export function BookshelfPage() {
     } else if (nav === 'final') {
       books = books
         .filter((book) => book.finalizedCount > 0)
-        .sort((a, b) => b.finalizedCount - a.finalizedCount || compareTitle(a.title, b.title));
-    } else {
-      books.sort((a, b) => compareTitle(a.title, b.title));
+        .sort((a, b) => b.finalizedCount - a.finalizedCount);
     }
+    // 书架 / 全书搜索：沿用书库返回的顺序（按加入书架时间先后，见 main/library.ts compareBookAddedOrder）
 
     let hits = 0;
     const models: CardModel[] = [];
@@ -485,18 +723,30 @@ export function BookshelfPage() {
       ? `找到 ${cards.length} 部作品、${hitTotal} 个匹配章节。正文全文检索将在后续步骤接入。`
       : hero.sub;
 
-  const libraryOk = library.exists && !library.error;
+  const roots = library.roots ?? [];
+  const multiRoot = roots.length > 1;
+  const usableRootCount = roots.filter((root) => root.exists && !root.error).length;
+  const missingRootCount = roots.length - usableRootCount;
+  const libraryOk = usableRootCount > 0;
   const hasAnyBook = library.books.length > 0;
-  const emptyKind: 'broken' | 'library-empty' | 'filtered-empty' | 'recent-empty' | null =
-    !libraryOk
-      ? 'broken'
-      : !hasAnyBook
-        ? 'library-empty'
-        : cards.length === 0
-          ? nav === 'recent' && !trimmedQuery
-            ? 'recent-empty'
-            : 'filtered-empty'
-          : null;
+  const emptyKind:
+    | 'no-library'
+    | 'broken'
+    | 'library-empty'
+    | 'filtered-empty'
+    | 'recent-empty'
+    | null =
+    roots.length === 0
+      ? 'no-library'
+      : !libraryOk
+        ? 'broken'
+        : !hasAnyBook
+          ? 'library-empty'
+          : cards.length === 0
+            ? nav === 'recent' && !trimmedQuery
+              ? 'recent-empty'
+              : 'filtered-empty'
+            : null;
 
   const handleNav = (key: NavKey) => {
     setNav(key);
@@ -540,28 +790,61 @@ export function BookshelfPage() {
 
         <div className="nav-spacer" />
 
-        <div className="library-card">
+        <div className="library-card" data-testid="library-card">
           <div className="lc-top">
             <span className={`live-dot${libraryOk && library.watching ? '' : ' off'}`} />
-            {!libraryOk
-              ? '书库不可用'
-              : library.watching
-                ? '书库已连接 · 监听中'
-                : '书库已连接'}
+            {roots.length === 0
+              ? '尚未添加书库'
+              : !libraryOk
+                ? '书库不可用'
+                : library.watching
+                  ? multiRoot
+                    ? `已连接 ${roots.length} 个书库 · 监听中`
+                    : '书库已连接 · 监听中'
+                  : multiRoot
+                    ? `已连接 ${roots.length} 个书库`
+                    : '书库已连接'}
           </div>
-          <div className="lc-path" title={library.root}>
-            {library.root}
-          </div>
-          <div className="lc-note">
-            {libraryOk ? '外部改动会即时同步到页面' : library.error ?? '请重新选择书库文件夹'}
+          {roots.length === 0 ? (
+            <div className="lc-note off">还没有书库目录，点击下方管理书库添加。</div>
+          ) : (
+            <div className="lc-roots">
+              {roots.slice(0, 3).map((root) => {
+                const ok = root.exists && !root.error;
+                return (
+                  <div
+                    className="lc-root"
+                    key={root.path}
+                    title={ok ? root.path : `${root.path}（${root.error ?? '不可用'}）`}
+                    data-testid="sidebar-library-root"
+                  >
+                    <span className={`live-dot${ok && root.watching ? '' : ' off'}`} />
+                    <span className="lc-path">{root.path}</span>
+                  </div>
+                );
+              })}
+              {roots.length > 3 && (
+                <div className="lc-more">还有 {roots.length - 3} 个书库目录…</div>
+              )}
+            </div>
+          )}
+          <div className={`lc-note${libraryOk ? '' : ' off'}`}>
+            {roots.length === 0
+              ? '可添加多个书库文件夹'
+              : libraryOk
+                ? missingRootCount > 0
+                  ? `${usableRootCount} 个目录可用 · ${missingRootCount} 个不可用`
+                  : '外部改动会即时同步到页面'
+                : library.error ?? '请检查书库目录或重新添加'}
           </div>
           <button
             type="button"
             className="lc-change"
-            onClick={() => void chooseLibrary()}
+            data-testid="manage-library"
+            onClick={() => setSettingsOpen(true)}
             disabled={busy}
           >
-            <span>更换书库…</span>
+            <span>管理书库…</span>
             <span aria-hidden="true">→</span>
           </button>
         </div>
@@ -618,7 +901,8 @@ export function BookshelfPage() {
             <button
               type="button"
               className="btn-primary"
-              onClick={() => void chooseLibrary()}
+              data-testid="add-library"
+              onClick={() => void addLibrary()}
               disabled={busy}
             >
               <IconPlus />
@@ -659,18 +943,55 @@ export function BookshelfPage() {
         {emptyKind ? (
           <div className="shelf-empty" data-testid="shelf-empty">
             <div className="seal-big">校</div>
-            {emptyKind === 'broken' && (
+            {emptyKind === 'no-library' && (
               <>
-                <h3>书库文件夹不可用</h3>
-                <p>{library.error ?? '书库路径不存在或无法访问，请重新选择书库文件夹。'}</p>
+                <h3>还没有添加书库文件夹</h3>
+                <p>
+                  添加一个或多个小说书库文件夹：每个书库目录里，每本书一个文件夹，每章存成 .txt 或 .md 文件。
+                  之后还可以继续添加更多目录，已有书架不会被清空。
+                </p>
                 <div className="empty-actions">
                   <button
                     type="button"
                     className="btn-primary"
-                    onClick={() => void chooseLibrary()}
+                    data-testid="empty-add-library"
+                    onClick={() => void addLibrary()}
                     disabled={busy}
                   >
-                    选择书库文件夹…
+                    <IconPlus />
+                    添加书库文件夹
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => setSettingsOpen(true)}
+                    disabled={busy}
+                  >
+                    管理书库
+                  </button>
+                </div>
+              </>
+            )}
+            {emptyKind === 'broken' && (
+              <>
+                <h3>书库文件夹不可用</h3>
+                <p>{library.error ?? '书库路径不存在或无法访问，请检查书库目录或重新添加。'}</p>
+                <div className="empty-actions">
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => void addLibrary()}
+                    disabled={busy}
+                  >
+                    添加书库文件夹…
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => setSettingsOpen(true)}
+                    disabled={busy}
+                  >
+                    管理书库
                   </button>
                   <button
                     type="button"
@@ -687,16 +1008,17 @@ export function BookshelfPage() {
               <>
                 <h3>书架还是空的</h3>
                 <p>
-                  把每本书放进一个文件夹，每章存成 .txt 或 .md 文件；也可以直接在当前书库里放分章文件。文件放好后会自动出现在这里。
+                  把每本书放进一个文件夹，每章存成 .txt 或 .md 文件；也可以直接在书库目录里放分章文件。
+                  文件放好后会自动出现在这里，也可以继续添加其它书库目录，已有书架不会清空。
                 </p>
                 <div className="empty-actions">
                   <button
                     type="button"
                     className="btn-primary"
-                    onClick={() => void chooseLibrary()}
+                    onClick={() => void addLibrary()}
                     disabled={busy}
                   >
-                    更换书库文件夹…
+                    添加书库文件夹…
                   </button>
                   <button
                     type="button"
@@ -759,8 +1081,10 @@ export function BookshelfPage() {
                 progress={persisted?.books[book.id]}
                 active={book.id === activeCardId}
                 hits={trimmedQuery ? hits : null}
+                sourceName={multiRoot ? baseNameOf(book.root) : null}
                 onOpen={() => openBook(book.id)}
                 onRename={() => setRenameTarget(book.id)}
+                onRemove={() => setRemoveTarget({ kind: 'book', book })}
               />
             ))}
           </div>
@@ -770,8 +1094,12 @@ export function BookshelfPage() {
           <div className="foot-left">
             <span className={`live-dot${libraryOk && library.watching ? '' : ' off'}`} />
             {libraryOk && library.watching
-              ? '正在监听书库目录 · 新增或修改章节文件后，书架与已打开页面会自动刷新'
-              : '书库监听未启动 · 可点击左下角“更换书库”或重新扫描'}
+              ? multiRoot
+                ? `正在监听 ${roots.length} 个书库目录 · 新增或修改章节文件后，书架与已打开页面会自动刷新`
+                : '正在监听书库目录 · 新增或修改章节文件后，书架与已打开页面会自动刷新'
+              : roots.length === 0
+                ? '尚未添加书库目录 · 点击右上角“添加书库文件夹”'
+                : '书库监听未启动 · 可点击左下角“管理书库”或重新扫描'}
           </div>
           <div className="foot-tip">
             <kbd>点击书本</kbd>
@@ -782,7 +1110,28 @@ export function BookshelfPage() {
         </div>
       </main>
 
-      {settingsOpen && <SettingsModal />}
+      {settingsOpen && (
+        <SettingsModal
+          onRequestRemoveRoot={(rootPath) => {
+            const root = roots.find((item) => item.path === rootPath);
+            setRemoveTarget({
+              kind: 'root',
+              path: rootPath,
+              name: root?.name ?? baseNameOf(rootPath),
+            });
+          }}
+        />
+      )}
+      {removeTarget && (
+        <RemoveConfirmModal
+          target={removeTarget}
+          busy={removing}
+          onCancel={() => {
+            if (!removing) setRemoveTarget(null);
+          }}
+          onConfirm={() => void handleConfirmRemove()}
+        />
+      )}
       {renameBookMeta && (
         <RenameModal book={renameBookMeta} onClose={() => setRenameTarget(null)} />
       )}

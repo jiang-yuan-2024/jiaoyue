@@ -31,6 +31,10 @@ function readState() {
     return null;
   }
 }
+/** 新版书籍 id 为 “目录名@路径哈希”，按目录名找到进度键 */
+function bookKeyOf(state, dirName) {
+  return Object.keys(state?.books ?? {}).find((key) => key.startsWith(`${dirName}@`));
+}
 
 async function waitFor(fn, { timeout = 6000, interval = 120, label = 'condition' } = {}) {
   const started = Date.now();
@@ -140,15 +144,15 @@ try {
     statValues.join(','),
   );
   const wugangMeta = await page
-    .locator('[data-testid="book-card"][data-book-id="雾港来信"] .book-meta')
+    .locator('[data-testid="book-card"][data-book-dir="雾港来信"] .book-meta')
     .innerText();
   check('雾港来信为分章 TXT · 5 章', /分章 TXT · 5 章/.test(wugangMeta), wugangMeta);
   const nanshanMeta = await page
-    .locator('[data-testid="book-card"][data-book-id="南山旧事"] .book-meta')
+    .locator('[data-testid="book-card"][data-book-dir="南山旧事"] .book-meta')
     .innerText();
   check('南山旧事为分章 MD · 4 章', /分章 MD · 4 章/.test(nanshanMeta), nanshanMeta);
   const finalBadge = await page
-    .locator('[data-testid="book-card"][data-book-id="南山旧事"] .bp-row')
+    .locator('[data-testid="book-card"][data-book-dir="南山旧事"] .bp-row')
     .innerText();
   check('南山旧事识别出 3 章定稿', /定稿\s*3/.test(finalBadge), finalBadge.replace(/\s+/g, ' '));
 
@@ -166,7 +170,7 @@ try {
   await page.screenshot({ path: path.join(shotDir, '01-书架-2560.png') });
 
   /* ---------- 3. 打开书：自动三页 + 章末已读 ---------- */
-  await page.locator('[data-testid="book-card"][data-book-id="雾港来信"]').click();
+  await page.locator('[data-testid="book-card"][data-book-dir="雾港来信"]').click();
   await page.waitForSelector('[data-testid="review-app"]');
   await page.waitForSelector('[data-testid="page"]', { timeout: 10000 });
   await page.waitForTimeout(900);
@@ -489,7 +493,7 @@ try {
   const activePill = await page.locator('.book-card.active .pill-now').innerText();
   check('书架高亮上次阅读的书并显示“上次读到 · 第二章 旧钟楼”', activePill.includes('第二章 旧钟楼'), activePill);
   const wugangRead = await page
-    .locator('[data-testid="book-card"][data-book-id="雾港来信"] .bp-row')
+    .locator('[data-testid="book-card"][data-book-dir="雾港来信"] .bp-row')
     .innerText();
   check('书架进度同步为已读 2 / 5 章', /已读\s*2\s*\/\s*5/.test(wugangRead), wugangRead.replace(/\s+/g, ' '));
 
@@ -532,16 +536,18 @@ try {
 
   /* ---------- 12. 重启后已读状态与位置保留 ---------- */
   const stateBeforeClose = readState();
+  const wgKeyBeforeClose = bookKeyOf(stateBeforeClose, '雾港来信');
   check(
     'state.json：lastBookId 与每本书的 lastChapterId 已保存',
-    stateBeforeClose?.lastBookId === '雾港来信' &&
-      stateBeforeClose?.books?.['雾港来信']?.lastChapterId === '第二章 旧钟楼.txt',
-    `${stateBeforeClose?.lastBookId} / ${stateBeforeClose?.books?.['雾港来信']?.lastChapterId}`,
+    !!wgKeyBeforeClose &&
+      stateBeforeClose?.lastBookId === wgKeyBeforeClose &&
+      stateBeforeClose?.books?.[wgKeyBeforeClose]?.lastChapterId === '第二章 旧钟楼.txt',
+    `${stateBeforeClose?.lastBookId} / ${stateBeforeClose?.books?.[wgKeyBeforeClose]?.lastChapterId}`,
   );
   check(
     'state.json：第一章、第二章已读',
-    stateBeforeClose?.books?.['雾港来信']?.read?.['第一章 雪夜来信.txt'] === true &&
-      stateBeforeClose?.books?.['雾港来信']?.read?.['第二章 旧钟楼.txt'] === true,
+    stateBeforeClose?.books?.[wgKeyBeforeClose]?.read?.['第一章 雪夜来信.txt'] === true &&
+      stateBeforeClose?.books?.[wgKeyBeforeClose]?.read?.['第二章 旧钟楼.txt'] === true,
   );
   await app.close();
   app = null;
@@ -555,14 +561,14 @@ try {
   const pillAfterRestart = await page.locator('.book-card.active .pill-now').innerText();
   check('重启后书架仍高亮上次阅读位置', pillAfterRestart.includes('第二章 旧钟楼'), pillAfterRestart);
   const progressAfterRestart = await page
-    .locator('[data-testid="book-card"][data-book-id="雾港来信"] .bp-row')
+    .locator('[data-testid="book-card"][data-book-dir="雾港来信"] .bp-row')
     .innerText();
   check('重启后已读进度保留（2 / 5 章）', /已读\s*2\s*\/\s*5/.test(progressAfterRestart), progressAfterRestart.replace(/\s+/g, ' '));
   const statsAfterRestart = (await page.locator('.stat b').allInnerTexts()).map((text) => text.trim());
   check('重启后统计条已读为 2', statsAfterRestart[2] === '2', statsAfterRestart.join(','));
   await page.screenshot({ path: path.join(shotDir, '06-重启后书架-1500.png') });
 
-  await page.locator('[data-testid="book-card"][data-book-id="雾港来信"]').click();
+  await page.locator('[data-testid="book-card"][data-book-dir="雾港来信"]').click();
   await page.waitForSelector('[data-testid="page"]', { timeout: 10000 });
   await waitFor(
     async () => (await page.locator('[data-testid="chapter-heading"]').innerText()).includes('第二章 旧钟楼'),
@@ -1680,7 +1686,7 @@ try {
   await page.locator('.back-btn').click();
   await page.waitForSelector('[data-testid="shelf-app"]');
   await page.waitForTimeout(400);
-  await page.locator('[data-testid="book-card"][data-book-id="长夜行舟"]').click();
+  await page.locator('[data-testid="book-card"][data-book-dir="长夜行舟"]').click();
   await page.waitForSelector('[data-testid="editor-flow"]', { timeout: 8000 });
   await page.waitForTimeout(500);
   const changyeDir = path.join(libDir, '长夜行舟');
@@ -1713,7 +1719,7 @@ try {
   await page.locator('.back-btn').click();
   await page.waitForSelector('[data-testid="shelf-app"]');
   await page.waitForTimeout(400);
-  await page.locator('[data-testid="book-card"][data-book-id="雾港来信"]').click();
+  await page.locator('[data-testid="book-card"][data-book-dir="雾港来信"]').click();
   await waitFor(
     async () => (await page.locator('[data-testid="chapter-heading"]').innerText()).includes('第四章 潮汐表'),
     { timeout: 8000, label: 'reopen ch4 in 雾港来信' },
@@ -1778,7 +1784,7 @@ try {
   await page.locator('.back-btn').click();
   await page.waitForSelector('[data-testid="shelf-app"]');
   await page.waitForTimeout(450);
-  const wgCard = page.locator('[data-testid="book-card"][data-book-id="雾港来信"]');
+  const wgCard = page.locator('[data-testid="book-card"][data-book-dir="雾港来信"]');
   const wgTitlePath = path.join(libDir, '雾港来信', 'title.txt');
   const wgMetaBeforeRename = (await wgCard.locator('.book-meta').innerText()).replace(/\s+/g, ' ');
   const wgChapterCount = Number(wgMetaBeforeRename.match(/(\d+)\s*章/)?.[1] ?? 0);
@@ -1884,7 +1890,7 @@ try {
     await readNotice(),
   );
 
-  const cyCard = page.locator('[data-testid="book-card"][data-book-id="长夜行舟"]');
+  const cyCard = page.locator('[data-testid="book-card"][data-book-dir="长夜行舟"]');
   await cyCard.locator('[data-testid="rename-book"]').click();
   await page.waitForSelector('[data-testid="rename-dialog"]', { timeout: 4000 });
   await page.locator('[data-testid="rename-input"]').fill('长夜行舟');
@@ -1902,7 +1908,7 @@ try {
     sameNameHint,
   );
 
-  const nsCard = page.locator('[data-testid="book-card"][data-book-id="南山旧事"]');
+  const nsCard = page.locator('[data-testid="book-card"][data-book-dir="南山旧事"]');
   await nsCard.locator('[data-testid="rename-book"]').click();
   await page.waitForSelector('[data-testid="rename-dialog"]', { timeout: 4000 });
   await page.locator('[data-testid="rename-input"]').fill('不应保存的名字');
@@ -1922,10 +1928,10 @@ try {
   fs.mkdirSync(zhengwenDir, { recursive: true });
   fs.writeFileSync(path.join(zhengwenDir, '第一章 开端.txt'), '第一章 开端\n\n正文从这里开始。\n', 'utf8');
   await waitFor(
-    async () => (await page.locator('[data-testid="book-card"][data-book-id="正文"]').count()) === 1,
+    async () => (await page.locator('[data-testid="book-card"][data-book-dir="正文"]').count()) === 1,
     { timeout: 8000, label: 'new book dir 正文 appears' },
   );
-  const zwCard = page.locator('[data-testid="book-card"][data-book-id="正文"]');
+  const zwCard = page.locator('[data-testid="book-card"][data-book-dir="正文"]');
   check(
     '新增名为“正文”的作品目录：自动出现在书架，初始书名即目录名',
     (await zwCard.locator('.book-title').innerText()) === '正文' &&
@@ -2004,7 +2010,7 @@ try {
     hookPage(page);
     await page.waitForSelector('[data-testid="shelf-app"]', { timeout: 20000 });
     await page.waitForTimeout(700);
-    const selfCard = page.locator('[data-testid="book-card"][data-book-id="正文"]');
+    const selfCard = page.locator('[data-testid="book-card"][data-book-dir="正文"]');
     check(
       '把名为“正文”的作品文件夹直接添加为书库：书架识别为 1 部作品《正文》',
       (await page.locator('[data-testid="book-card"]').count()) === 1 &&
@@ -2044,6 +2050,757 @@ try {
   } finally {
     fs.rmSync(selfParent, { recursive: true, force: true });
     fs.rmSync(selfData, { recursive: true, force: true });
+  }
+
+  /* ---------- 17. 多书库：追加目录不清空书架 + 从书库移除（不删文件） ---------- */
+  const readStateFrom = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
+  const multiA = fs.mkdtempSync(path.join(os.tmpdir(), 'jiaoyue-multiA-'));
+  const multiB = fs.mkdtempSync(path.join(os.tmpdir(), 'jiaoyue-multiB-'));
+  const multiC = fs.mkdtempSync(path.join(os.tmpdir(), 'jiaoyue-multiC-'));
+  const multiData = fs.mkdtempSync(path.join(os.tmpdir(), 'jiaoyue-multidata-'));
+  try {
+    fs.cpSync(fixtureDir, multiA, { recursive: true });
+    const bYuanPath = path.join(multiB, '远山集', '第一章 山门.txt');
+    const bYuanText = '第一章 山门\n\n远山集正文。\n';
+    fs.mkdirSync(path.join(multiB, '远山集'), { recursive: true });
+    fs.writeFileSync(bYuanPath, bYuanText, 'utf8');
+    const bWgPath = path.join(multiB, '雾港来信', '第一章 另一座城.txt');
+    const bWgText = '第一章 另一座城\n\n另一书库的同名作品《雾港来信》。\n';
+    fs.mkdirSync(path.join(multiB, '雾港来信'), { recursive: true });
+    fs.writeFileSync(bWgPath, bWgText, 'utf8');
+    const cBookDir = path.join(multiC, '白鹭洲');
+    fs.mkdirSync(cBookDir, { recursive: true });
+    fs.writeFileSync(path.join(cBookDir, '第一章 白鹭.txt'), '第一章 白鹭\n\n白鹭洲正文。\n', 'utf8');
+
+    app = await launchApp({ libRoot: multiA, dataDir: multiData });
+    page = await app.firstWindow({ timeout: 30000 });
+    hookPage(page);
+    await page.waitForSelector('[data-testid="shelf-app"]', { timeout: 20000 });
+    await page.waitForTimeout(700);
+    const multiNotice = async () =>
+      (await page.locator('[data-testid="notice"]').innerText().catch(() => '')).replace(/\n/g, ' / ');
+    const shelfCards = page.locator('[data-testid="book-card"]');
+    const sidebarRoots = page.locator('[data-testid="sidebar-library-root"]');
+    const setDialogPaths = (paths) =>
+      app.evaluate(({ dialog }, value) => {
+        globalThis.__jyDialogPaths = value;
+        dialog.showOpenDialog = async () => {
+          const next = globalThis.__jyDialogPaths;
+          if (!next) return { canceled: true, filePaths: [] };
+          return { canceled: false, filePaths: next };
+        };
+      }, paths);
+
+    const multiState0 = readStateFrom(multiData);
+    check(
+      '多书库初始：state.json 写入 libraryRoots 数组与 librariesInitialized，removedBooks 为空',
+      JSON.stringify(multiState0.libraryRoots) === JSON.stringify([path.resolve(multiA)]) &&
+        multiState0.librariesInitialized === true &&
+        Array.isArray(multiState0.removedBooks) &&
+        multiState0.removedBooks.length === 0 &&
+        multiState0.libraryRoot === undefined,
+      JSON.stringify(multiState0.libraryRoots),
+    );
+    check(
+      '单书库时书架 3 部、侧栏只列 1 个目录、不显示“书库 · 名”来源标注',
+      (await shelfCards.count()) === 3 &&
+        (await sidebarRoots.count()) === 1 &&
+        (await page.locator('[data-testid="book-source"]').count()) === 0,
+      `cards=${await shelfCards.count()} roots=${await sidebarRoots.count()}`,
+    );
+
+    /* 17a. 追加第二个书库目录：原书架不清空，两个目录的书合并显示 */
+    await setDialogPaths([multiB]);
+    await page.locator('[data-testid="add-library"]').click();
+    await waitFor(async () => (await shelfCards.count()) === 5, { timeout: 8000, label: 'add second library root' });
+    await waitFor(async () => (await multiNotice()).includes('已添加书库'), { label: 'add library notice' });
+    const addNotice = await multiNotice();
+    check(
+      '追加第二个书库：书架 3 → 5 部，原书架未被清空，提示已添加并报总数',
+      addNotice.includes(`已添加书库：${path.basename(multiB)}`) &&
+        addNotice.includes('书架现有 5 部作品'),
+      addNotice,
+    );
+    const multiState1 = readStateFrom(multiData);
+    check(
+      'state.json：libraryRoots 追加为两个目录（不清空原目录）',
+      JSON.stringify(multiState1.libraryRoots) ===
+        JSON.stringify([path.resolve(multiA), path.resolve(multiB)]) &&
+        multiState1.removedBooks.length === 0,
+      JSON.stringify(multiState1.libraryRoots),
+    );
+    const wgCards = page.locator('[data-testid="book-card"][data-book-dir="雾港来信"]');
+    const wgFromB = page.locator(
+      `[data-testid="book-card"][data-book-dir="雾港来信"][data-book-root="${multiB}"]`,
+    );
+    check(
+      '两个书库合并显示：同名《雾港来信》各算一部（id 不同），第二书库的《远山集》出现',
+      (await wgCards.count()) === 2 &&
+        (await wgFromB.count()) === 1 &&
+        (await page.locator('[data-testid="book-card"][data-book-dir="远山集"]').count()) === 1 &&
+        (await wgCards.first().getAttribute('data-book-id')) !==
+          (await wgFromB.getAttribute('data-book-id')),
+      `雾港来信卡片=${await wgCards.count()}`,
+    );
+    const sourceTexts = await page.locator('[data-testid="book-source"]').allInnerTexts();
+    const sourceTitles = await page
+      .locator('[data-testid="book-source"]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('title')));
+    check(
+      '多书库时每张书卡标注来源书库（悬停路径为所属目录）',
+      sourceTexts.length === 5 &&
+        sourceTexts.every((text) => /^书库 · /.test(text)) &&
+        sourceTitles.includes(multiA) &&
+        sourceTitles.includes(multiB),
+      sourceTexts.join(' / '),
+    );
+    const sidebarRootTitles = await sidebarRoots.evaluateAll((els) => els.map((el) => el.getAttribute('title')));
+    check(
+      '侧栏书库卡片显示 2 个目录与“已连接 2 个书库 · 监听中”',
+      (await sidebarRoots.count()) === 2 &&
+        sidebarRootTitles.includes(multiA) &&
+        sidebarRootTitles.includes(multiB) &&
+        (await page.locator('[data-testid="library-card"]').innerText()).includes('已连接 2 个书库'),
+      sidebarRootTitles.join(' | '),
+    );
+    const shelfRootOrder = await shelfCards.evaluateAll((els) =>
+      els.map((el) => el.getAttribute('data-book-root')),
+    );
+    check(
+      '追加书库目录后：新目录的作品排在原有书架之后（按加入时间先后，不按书名重排）',
+      shelfRootOrder.length === 5 &&
+        shelfRootOrder.slice(0, 3).every((root) => root === path.resolve(multiA)) &&
+        shelfRootOrder.slice(3).every((root) => root === path.resolve(multiB)),
+      shelfRootOrder.join(' | '),
+    );
+    await page.screenshot({ path: path.join(shotDir, '25-多书库书架-1500.png') });
+
+    await setDialogPaths([multiA]);
+    await page.locator('[data-testid="add-library"]').click();
+    await waitFor(async () => (await multiNotice()).includes('所选文件夹已经在书库里'), {
+      timeout: 6000,
+      label: 'duplicate add notice',
+    });
+    const dupNotice = await multiNotice();
+    check(
+      '重复添加已在书库里的目录：提示已在书库里，书架与目录列表不变',
+      dupNotice.includes(path.resolve(multiA)) &&
+        (await shelfCards.count()) === 5 &&
+        JSON.stringify(readStateFrom(multiData).libraryRoots) ===
+          JSON.stringify([path.resolve(multiA), path.resolve(multiB)]),
+      dupNotice,
+    );
+    await setDialogPaths(null);
+    await page.locator('[data-testid="add-library"]').click();
+    await page.waitForTimeout(500);
+    check(
+      '在添加对话框中取消：书架与目录列表不变，按钮恢复可点',
+      (await shelfCards.count()) === 5 &&
+        (await page.locator('[data-testid="add-library"]').isEnabled()) &&
+        JSON.stringify(readStateFrom(multiData).libraryRoots) ===
+          JSON.stringify([path.resolve(multiA), path.resolve(multiB)]),
+    );
+
+    /* 17b. 从书库移除作品：只隐藏不删文件，设置里可重新加入 */
+    const yuanCard = page.locator('[data-testid="book-card"][data-book-dir="远山集"]');
+    await yuanCard.locator('[data-testid="remove-book"]').click();
+    await page.waitForSelector('[data-testid="remove-confirm-dialog"]', { timeout: 4000 });
+    const confirmText = await page.locator('[data-testid="remove-confirm-dialog"]').innerText();
+    check(
+      '从书库移除：先弹确认框，说明不删磁盘文件且可重新加入',
+      confirmText.includes('移除《远山集》？') &&
+        confirmText.includes(path.join(multiB, '远山集')) &&
+        confirmText.includes('不会删除磁盘上的任何文件') &&
+        confirmText.includes('重新加入') &&
+        confirmText.includes('移除（不删文件）'),
+      confirmText.replace(/\n/g, ' / '),
+    );
+    await page.screenshot({ path: path.join(shotDir, '26-从书库移除确认-1500.png') });
+    await page.locator('[data-testid="remove-confirm-cancel"]').click();
+    await waitFor(async () => (await page.locator('[data-testid="remove-confirm-dialog"]').count()) === 0, {
+      label: 'remove confirm cancel closes',
+    });
+    check(
+      '移除确认框点取消：书架与 state.json 均不变',
+      (await shelfCards.count()) === 5 &&
+        (await yuanCard.count()) === 1 &&
+        readStateFrom(multiData).removedBooks.length === 0,
+    );
+
+    await yuanCard.locator('[data-testid="remove-book"]').click();
+    await page.waitForSelector('[data-testid="remove-confirm-dialog"]', { timeout: 4000 });
+    await page.locator('[data-testid="remove-confirm-ok"]').click();
+    await waitFor(
+      async () =>
+        (await page.locator('[data-testid="remove-confirm-dialog"]').count()) === 0 &&
+        (await shelfCards.count()) === 4,
+      { timeout: 8000, label: 'remove book 远山集' },
+    );
+    await waitFor(async () => (await multiNotice()).includes('已从书库移除《远山集》'), {
+      label: 'remove book notice',
+    });
+    const removeNotice = await multiNotice();
+    check(
+      '从书架移除《远山集》：卡片 5 → 4，提示未删除文件；磁盘章节文件原样保留',
+      removeNotice.includes('未删除文件') &&
+        fs.existsSync(bYuanPath) &&
+        fs.readFileSync(bYuanPath, 'utf8') === bYuanText &&
+        fs.existsSync(bWgPath),
+      removeNotice,
+    );
+    const multiState2 = readStateFrom(multiData);
+    const removedEntry = multiState2.removedBooks[0];
+    check(
+      '移除记录写入 state.json.removedBooks（路径/书名/所属目录），书库目录列表不变',
+      multiState2.removedBooks.length === 1 &&
+        removedEntry.path === path.resolve(multiB, '远山集') &&
+        removedEntry.title === '远山集' &&
+        removedEntry.root === path.resolve(multiB) &&
+        JSON.stringify(multiState2.libraryRoots) ===
+          JSON.stringify([path.resolve(multiA), path.resolve(multiB)]),
+      JSON.stringify(removedEntry),
+    );
+
+    await page.locator('[data-testid="open-settings"]').click();
+    await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 4000 });
+    await page.waitForTimeout(250);
+    const rootItems = page.locator('[data-testid="library-root-item"]');
+    const rootItemA = page.locator(`[data-testid="library-root-item"][data-root="${multiA}"]`);
+    const rootItemB = page.locator(`[data-testid="library-root-item"][data-root="${multiB}"]`);
+    const removedItems = page.locator('[data-testid="removed-book-item"]');
+    const rootItemsText = (await rootItems.allInnerTexts()).join(' || ').replace(/\s+/g, ' ');
+    check(
+      '设置弹窗：列出 2 个书库目录与各目录作品数（A 3 部 / B 1 部），并列出“已移除作品”',
+      (await rootItems.count()) === 2 &&
+        (await rootItemA.innerText()).includes('3 部作品') &&
+        (await rootItemB.innerText()).includes('1 部作品') &&
+        (await removedItems.count()) === 1 &&
+        (await removedItems.first().innerText()).includes('远山集') &&
+        (await removedItems.first().getAttribute('data-path')) === path.resolve(multiB, '远山集') &&
+        (await page.locator('.removed-hint').innerText()).includes('只从书架隐藏'),
+      rootItemsText,
+    );
+    await page.screenshot({ path: path.join(shotDir, '27-书库设置-多目录与已移除-1500.png') });
+    await page.locator('[data-testid="restore-book"]').click();
+    await waitFor(
+      async () =>
+        (await removedItems.count()) === 0 &&
+        (await shelfCards.count()) === 5 &&
+        (await multiNotice()).includes('已重新加入《远山集》'),
+      { timeout: 8000, label: 'restore book 远山集' },
+    );
+    check(
+      '在设置里“重新加入”：已移除记录清除、书架恢复 5 部，提示文件未改动/进度保留',
+      (await multiNotice()).includes('文件未改动') &&
+        readStateFrom(multiData).removedBooks.length === 0 &&
+        fs.readFileSync(bYuanPath, 'utf8') === bYuanText,
+      await multiNotice(),
+    );
+    await page.locator('[data-testid="settings-close"]').click();
+    await waitFor(async () => (await page.locator('[data-testid="settings-modal"]').count()) === 0, {
+      label: 'settings closed',
+    });
+
+    /* 17c. 阅读进度在移除 / 重新加入后保留 */
+    await yuanCard.click();
+    await page.waitForSelector('[data-testid="review-app"]', { timeout: 8000 });
+    await page.waitForTimeout(500);
+    await page.locator('.back-btn').click();
+    await page.waitForSelector('[data-testid="shelf-app"]');
+    await page.waitForTimeout(400);
+    const progressState = readStateFrom(multiData);
+    const yuanKey = bookKeyOf(progressState, '远山集');
+    const yuanProgress = yuanKey ? JSON.parse(JSON.stringify(progressState.books[yuanKey])) : null;
+    check(
+      '打开第二书库的《远山集》后生成阅读进度（新 id = 目录名@路径哈希）',
+      !!yuanKey && yuanKey !== '远山集' && yuanProgress !== null && typeof yuanProgress.lastOpenedAt === 'number',
+      `${yuanKey} | ${JSON.stringify(yuanProgress)}`,
+    );
+    await yuanCard.locator('[data-testid="remove-book"]').click();
+    await page.waitForSelector('[data-testid="remove-confirm-dialog"]', { timeout: 4000 });
+    await page.locator('[data-testid="remove-confirm-ok"]').click();
+    await waitFor(
+      async () =>
+        (await page.locator('[data-testid="remove-confirm-dialog"]').count()) === 0 &&
+        (await shelfCards.count()) === 4,
+      { timeout: 8000, label: 'remove 远山集 again' },
+    );
+    const stateAfterRemove2 = readStateFrom(multiData);
+    check(
+      '移除作品不动 state.json 里的阅读进度（books 键与内容原样保留），仅清空指向它的上次审阅',
+      !!yuanKey &&
+        JSON.stringify(stateAfterRemove2.books[yuanKey]) === JSON.stringify(yuanProgress) &&
+        stateAfterRemove2.removedBooks.length === 1 &&
+        stateAfterRemove2.lastBookId !== yuanKey,
+      `lastBookId=${stateAfterRemove2.lastBookId}`,
+    );
+    await page.locator('[data-testid="open-settings"]').click();
+    await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 4000 });
+    await page.locator('[data-testid="restore-book"]').click();
+    await waitFor(
+      async () =>
+        (await page.locator('[data-testid="removed-book-item"]').count()) === 0 &&
+        (await shelfCards.count()) === 5,
+      { timeout: 8000, label: 'restore 远山集 again' },
+    );
+    const stateAfterRestore2 = readStateFrom(multiData);
+    check(
+      '重新加入后阅读进度仍保留（books 进度键内容不变）',
+      !!yuanKey &&
+        stateAfterRestore2.removedBooks.length === 0 &&
+        JSON.stringify(stateAfterRestore2.books[yuanKey]) === JSON.stringify(yuanProgress),
+    );
+    await page.locator('[data-testid="settings-close"]').click();
+    await waitFor(async () => (await page.locator('[data-testid="settings-modal"]').count()) === 0, {
+      label: 'settings closed 2',
+    });
+
+    /* 17d. 移除书库目录：只从列表移除，不删文件；该目录的移除记录一并清除 */
+    await wgFromB.locator('[data-testid="remove-book"]').click();
+    await page.waitForSelector('[data-testid="remove-confirm-dialog"]', { timeout: 4000 });
+    await page.locator('[data-testid="remove-confirm-ok"]').click();
+    await waitFor(
+      async () =>
+        (await page.locator('[data-testid="remove-confirm-dialog"]').count()) === 0 &&
+        (await shelfCards.count()) === 4,
+      { timeout: 8000, label: 'remove B 雾港来信' },
+    );
+    await page.locator('[data-testid="open-settings"]').click();
+    await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 4000 });
+    await page.waitForTimeout(200);
+    check(
+      '第二书库移除同名《雾港来信》后：设置显示 B 目录剩《远山集》1 部作品、已移除 1 项',
+      (await page.locator(`[data-testid="library-root-item"][data-root="${multiB}"]`).innerText()).includes('1 部作品') &&
+        (await page.locator('[data-testid="removed-book-item"]').count()) === 1,
+    );
+    await page
+      .locator(`[data-testid="library-root-item"][data-root="${multiB}"] [data-testid="remove-library-root"]`)
+      .click();
+    await page.waitForSelector('[data-testid="remove-confirm-dialog"]', { timeout: 4000 });
+    const rootConfirmText = await page.locator('[data-testid="remove-confirm-dialog"]').innerText();
+    check(
+      '移除书库目录：确认框说明只从列表移除、不删文件，并显示目录路径',
+      rootConfirmText.includes('移除书库目录？') &&
+        rootConfirmText.includes(multiB) &&
+        rootConfirmText.includes('不会删除磁盘上的任何文件') &&
+        rootConfirmText.includes('移除目录（不删文件）'),
+      rootConfirmText.replace(/\n/g, ' / '),
+    );
+    await page.locator('[data-testid="remove-confirm-cancel"]').click();
+    await waitFor(async () => (await page.locator('[data-testid="remove-confirm-dialog"]').count()) === 0, {
+      label: 'root remove cancel',
+    });
+    check(
+      '取消移除目录：目录与作品仍在（2 个目录 / 4 部作品）',
+      (await page.locator('[data-testid="library-root-item"]').count()) === 2 &&
+        (await shelfCards.count()) === 4 &&
+        readStateFrom(multiData).removedBooks.length === 1,
+    );
+    await page
+      .locator(`[data-testid="library-root-item"][data-root="${multiB}"] [data-testid="remove-library-root"]`)
+      .click();
+    await page.waitForSelector('[data-testid="remove-confirm-dialog"]', { timeout: 4000 });
+    await page.locator('[data-testid="remove-confirm-ok"]').click();
+    await waitFor(
+      async () =>
+        (await page.locator('[data-testid="remove-confirm-dialog"]').count()) === 0 &&
+        (await shelfCards.count()) === 3 &&
+        (await page.locator('[data-testid="library-root-item"]').count()) === 1,
+      { timeout: 8000, label: 'remove library root B' },
+    );
+    await waitFor(async () => (await multiNotice()).includes('已从书库列表移除目录'), {
+      label: 'remove root notice',
+    });
+    const rootRemoveNotice = await multiNotice();
+    const stateAfterRootRemove = readStateFrom(multiData);
+    check(
+      '移除第二书库目录：该目录作品从书架隐藏，提示未删除任何文件，state 只保留第一目录并清掉该目录的移除记录',
+      rootRemoveNotice.includes(multiB) &&
+        rootRemoveNotice.includes('未删除任何文件') &&
+        JSON.stringify(stateAfterRootRemove.libraryRoots) === JSON.stringify([path.resolve(multiA)]) &&
+        stateAfterRootRemove.removedBooks.length === 0,
+      rootRemoveNotice,
+    );
+    check(
+      '移除目录不删磁盘文件：第二书库的章节文件原样保留，重新加入该目录即可再见',
+      fs.readFileSync(bYuanPath, 'utf8') === bYuanText && fs.readFileSync(bWgPath, 'utf8') === bWgText,
+    );
+    await page.locator('[data-testid="settings-close"]').click();
+    await waitFor(async () => (await page.locator('[data-testid="settings-modal"]').count()) === 0, {
+      label: 'settings closed 3',
+    });
+
+    /* 17e. 移除全部目录 → 空状态；再一次添加多个目录恢复 */
+    await page.locator('[data-testid="open-settings"]').click();
+    await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 4000 });
+    await page
+      .locator(`[data-testid="library-root-item"][data-root="${multiA}"] [data-testid="remove-library-root"]`)
+      .click();
+    await page.waitForSelector('[data-testid="remove-confirm-dialog"]', { timeout: 4000 });
+    await page.locator('[data-testid="remove-confirm-ok"]').click();
+    await waitFor(
+      async () =>
+        (await page.locator('[data-testid="remove-confirm-dialog"]').count()) === 0 &&
+        (await shelfCards.count()) === 0 &&
+        (await page.locator('[data-testid="library-root-item"]').count()) === 0,
+      { timeout: 8000, label: 'remove last library root' },
+    );
+    check(
+      '移除全部书库目录：书架清空、设置提示还没有书库文件夹、state 为空目录列表且仍视为已初始化，磁盘文件全在',
+      (await page.locator('.root-empty').innerText()).includes('还没有添加书库文件夹') &&
+        JSON.stringify(readStateFrom(multiData).libraryRoots) === JSON.stringify([]) &&
+        readStateFrom(multiData).librariesInitialized === true &&
+        fs.existsSync(path.join(multiA, '雾港来信', '第一章 雪夜来信.txt')) &&
+        fs.existsSync(path.join(multiA, '南山旧事')) &&
+        fs.existsSync(path.join(multiA, '长夜行舟')),
+    );
+    await page.locator('[data-testid="settings-close"]').click();
+    await waitFor(async () => (await page.locator('[data-testid="settings-modal"]').count()) === 0, {
+      label: 'settings closed 4',
+    });
+    await page.waitForSelector('[data-testid="shelf-empty"]', { timeout: 4000 });
+    const emptyText = await page.locator('[data-testid="shelf-empty"]').innerText();
+    const sidebarText = await page.locator('[data-testid="library-card"]').innerText();
+    check(
+      '无书库时的空状态：说明可添加多个书库文件夹，侧栏显示“尚未添加书库”，提供“添加书库文件夹”按钮',
+      emptyText.includes('还没有添加书库文件夹') &&
+        emptyText.includes('已有书架不会被清空') &&
+        sidebarText.includes('尚未添加书库') &&
+        (await page.locator('[data-testid="empty-add-library"]').count()) === 1,
+      sidebarText.replace(/\n/g, ' / '),
+    );
+    await page.screenshot({ path: path.join(shotDir, '28-移除全部书库-空状态-1500.png') });
+
+    await setDialogPaths([multiA, multiB]);
+    await page.locator('[data-testid="empty-add-library"]').click();
+    await waitFor(
+      async () => (await shelfCards.count()) === 5 && (await multiNotice()).includes('已添加 2 个书库目录'),
+      { timeout: 8000, label: 're-add two library roots' },
+    );
+    const readdNotice = await multiNotice();
+    check(
+      '从空状态一次添加 2 个书库目录：书架恢复 5 部，提示“已添加 2 个书库目录”，state 记录两个目录（含曾被移除的同名书）',
+      readdNotice.includes('书架现有 5 部作品') &&
+        JSON.stringify(readStateFrom(multiData).libraryRoots) ===
+          JSON.stringify([path.resolve(multiA), path.resolve(multiB)]) &&
+        (await page.locator('[data-testid="book-card"][data-book-dir="雾港来信"]').count()) === 2 &&
+        (await page.locator('[data-testid="book-card"][data-book-dir="远山集"]').count()) === 1,
+      readdNotice,
+    );
+
+    await setDialogPaths([multiC, multiA]);
+    await page.locator('[data-testid="add-library"]').click();
+    await waitFor(
+      async () => (await shelfCards.count()) === 6 && (await multiNotice()).includes('已添加书库'),
+      { timeout: 8000, label: 'add root C with duplicate A' },
+    );
+    const addCNotice = await multiNotice();
+    check(
+      '一次选择“新目录 + 已在书库的目录”：只追加新目录（跳过重复），书架 5 → 6 部',
+      addCNotice.includes(`已添加书库：${path.basename(multiC)}`) &&
+        addCNotice.includes('书架现有 6 部作品') &&
+        JSON.stringify(readStateFrom(multiData).libraryRoots) ===
+          JSON.stringify([path.resolve(multiA), path.resolve(multiB), path.resolve(multiC)]) &&
+        (await page.locator('[data-testid="book-card"][data-book-dir="白鹭洲"]').count()) === 1,
+      addCNotice,
+    );
+
+    /* 17f. 重启后多书库、移除记录、同名书都保留 */
+    const blzCard = page.locator('[data-testid="book-card"][data-book-dir="白鹭洲"]');
+    await blzCard.locator('[data-testid="remove-book"]').click();
+    await page.waitForSelector('[data-testid="remove-confirm-dialog"]', { timeout: 4000 });
+    await page.locator('[data-testid="remove-confirm-ok"]').click();
+    await waitFor(
+      async () =>
+        (await page.locator('[data-testid="remove-confirm-dialog"]').count()) === 0 &&
+        (await shelfCards.count()) === 5,
+      { timeout: 8000, label: 'remove 白鹭洲' },
+    );
+    check(
+      '在第三书库移除《白鹭洲》：书架 6 → 5，章节文件仍在',
+      fs.existsSync(path.join(cBookDir, '第一章 白鹭.txt')) && readStateFrom(multiData).removedBooks.length === 1,
+    );
+    await app.close();
+    app = null;
+    app = await launchApp({ libRoot: multiA, dataDir: multiData });
+    page = await app.firstWindow({ timeout: 30000 });
+    hookPage(page);
+    await page.waitForSelector('[data-testid="shelf-app"]', { timeout: 20000 });
+    await page.waitForTimeout(700);
+    const restartedState = readStateFrom(multiData);
+    check(
+      '重启后多书库保留：3 个目录、书架 5 部（已移除的《白鹭洲》仍隐藏），第二书库同名书仍在',
+      (await page.locator('[data-testid="book-card"]').count()) === 5 &&
+        (await page.locator('[data-testid="sidebar-library-root"]').count()) === 3 &&
+        (await page.locator('[data-testid="book-card"][data-book-dir="白鹭洲"]').count()) === 0 &&
+        (await page.locator(`[data-testid="book-card"][data-book-root="${multiB}"]`).count()) === 2 &&
+        JSON.stringify(restartedState.libraryRoots) ===
+          JSON.stringify([path.resolve(multiA), path.resolve(multiB), path.resolve(multiC)]) &&
+        restartedState.removedBooks.length === 1 &&
+        restartedState.removedBooks[0].path === path.resolve(cBookDir),
+      JSON.stringify(restartedState.libraryRoots),
+    );
+    await page.locator('[data-testid="open-settings"]').click();
+    await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 4000 });
+    const restartedRemoved = page.locator('[data-testid="removed-book-item"]');
+    check(
+      '重启后设置弹窗保留 3 个书库目录与已移除的《白鹭洲》，可重新加入',
+      (await page.locator('[data-testid="library-root-item"]').count()) === 3 &&
+        (await restartedRemoved.count()) === 1 &&
+        (await restartedRemoved.first().innerText()).includes('白鹭洲') &&
+        (await page.locator('[data-testid="restore-book"]').count()) === 1,
+    );
+    await page.locator('[data-testid="settings-close"]').click();
+    await app.close();
+    app = null;
+  } finally {
+    await app?.close().catch(() => {});
+    app = null;
+    fs.rmSync(multiA, { recursive: true, force: true });
+    fs.rmSync(multiB, { recursive: true, force: true });
+    fs.rmSync(multiC, { recursive: true, force: true });
+    fs.rmSync(multiData, { recursive: true, force: true });
+  }
+
+  /* 17g. 旧版 state.json（单 libraryRoot + 以目录名为键的进度）自动迁移 */
+  const legacyLib = fs.mkdtempSync(path.join(os.tmpdir(), 'jiaoyue-legacy-'));
+  const legacyAlt = fs.mkdtempSync(path.join(os.tmpdir(), 'jiaoyue-legacyalt-'));
+  const legacyData = fs.mkdtempSync(path.join(os.tmpdir(), 'jiaoyue-legacydata-'));
+  try {
+    fs.cpSync(fixtureDir, legacyLib, { recursive: true });
+    fs.mkdirSync(path.join(legacyAlt, '干扰书'), { recursive: true });
+    fs.writeFileSync(path.join(legacyAlt, '干扰书', '第一章 干扰.txt'), '第一章 干扰\n\n不应出现。\n', 'utf8');
+    fs.writeFileSync(
+      path.join(legacyData, 'state.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          libraryRoot: legacyLib,
+          lastBookId: '雾港来信',
+          pageMode: 'flow',
+          zoom: 1.1,
+          books: {
+            雾港来信: {
+              read: { '第一章 雪夜来信.txt': true, '第二章 旧钟楼.txt': true },
+              lastChapterId: '第二章 旧钟楼.txt',
+              lastOpenedAt: 1700000000000,
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    app = await launchApp({ libRoot: legacyAlt, dataDir: legacyData });
+    page = await app.firstWindow({ timeout: 30000 });
+    hookPage(page);
+    await page.waitForSelector('[data-testid="shelf-app"]', { timeout: 20000 });
+    await page.waitForTimeout(700);
+    const migrated = readStateFrom(legacyData);
+    const migratedKey = bookKeyOf(migrated, '雾港来信');
+    check(
+      '旧版 state.json 迁移：libraryRoot → libraryRoots 数组，librariesInitialized=true 且不再写旧字段',
+      JSON.stringify(migrated.libraryRoots) === JSON.stringify([path.resolve(legacyLib)]) &&
+        migrated.librariesInitialized === true &&
+        migrated.libraryRoot === undefined,
+      JSON.stringify({ roots: migrated.libraryRoots, legacyField: migrated.libraryRoot }),
+    );
+    check(
+      '启动参数 JIAOYUE_LIBRARY_ROOT 不会覆盖已初始化的书库，另一目录的书不出现',
+      (await page.locator('[data-testid="book-card"]').count()) === 3 &&
+        (await page.locator('[data-testid="book-card"][data-book-dir="干扰书"]').count()) === 0,
+    );
+    check(
+      '旧进度键（目录名）迁移到新 id（目录名@路径哈希）：已读/位置/上次打开时间原样保留',
+      !!migratedKey &&
+        migratedKey.startsWith('雾港来信@') &&
+        migrated.books['雾港来信'] === undefined &&
+        migrated.books[migratedKey].read['第一章 雪夜来信.txt'] === true &&
+        migrated.books[migratedKey].read['第二章 旧钟楼.txt'] === true &&
+        migrated.books[migratedKey].lastChapterId === '第二章 旧钟楼.txt' &&
+        migrated.books[migratedKey].lastOpenedAt === 1700000000000 &&
+        migrated.lastBookId === migratedKey &&
+        migrated.pageMode === 'flow' &&
+        migrated.zoom === 1.1,
+      `${migratedKey} / lastBookId=${migrated.lastBookId} / pageMode=${migrated.pageMode}`,
+    );
+    const legacyStats = (await page.locator('.stat b').allInnerTexts()).map((text) => text.trim());
+    check(
+      '迁移后书架统计已读 = 2，不丢进度',
+      legacyStats[0] === '3' && legacyStats[2] === '2',
+      legacyStats.join(','),
+    );
+    const legacyCard = page.locator('[data-testid="book-card"][data-book-dir="雾港来信"]');
+    const legacyProgressText = (
+      await legacyCard.locator('.bp-row').innerText()
+    ).replace(/\s+/g, ' ');
+    const legacyPill = await legacyCard.locator('.pill-now').innerText();
+    check(
+      '迁移后书卡：已读 2 / 5 章，并高亮“上次读到 · 第二章 旧钟楼”',
+      /已读\s*2\s*\/\s*5/.test(legacyProgressText) && legacyPill.includes('第二章 旧钟楼'),
+      `${legacyProgressText} | ${legacyPill}`,
+    );
+    await legacyCard.click();
+    await page.waitForSelector('[data-testid="review-app"]', { timeout: 8000 });
+    await page.waitForTimeout(600);
+    const legacyActive = await page
+      .locator('[data-testid="chapter-item"][data-active="true"]')
+      .getAttribute('data-chapter-id')
+      .catch(() => null);
+    const legacyReadCount = await page.locator('[data-testid="chapter-item"][data-read="true"]').count();
+    check(
+      '打开旧进度作品：续读章节为上次的第二章，已读标记保留 2 章',
+      legacyActive === '第二章 旧钟楼.txt' && legacyReadCount === 2,
+      `active=${legacyActive} read=${legacyReadCount}`,
+    );
+    await app.close();
+    app = null;
+  } finally {
+    await app?.close().catch(() => {});
+    app = null;
+    fs.rmSync(legacyLib, { recursive: true, force: true });
+    fs.rmSync(legacyAlt, { recursive: true, force: true });
+    fs.rmSync(legacyData, { recursive: true, force: true });
+  }
+
+  /* ---------- 18. 书架按添加时间先后排序 ---------- */
+  const orderLib = fs.mkdtempSync(path.join(os.tmpdir(), 'jiaoyue-order-'));
+  const orderData = fs.mkdtempSync(path.join(os.tmpdir(), 'jiaoyue-orderdata-'));
+  try {
+    const mkOrderBook = (name) => {
+      fs.mkdirSync(path.join(orderLib, name), { recursive: true });
+      fs.writeFileSync(
+        path.join(orderLib, name, '第一章 开端.txt'),
+        `第一章 开端\n\n${name} 的正文。\n`,
+        'utf8',
+      );
+    };
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    // 故意让“创建顺序”与“按书名排序”不一致：先建《乙书》，再建《甲书》，最后建《丙书》
+    mkOrderBook('乙书');
+    await pause(40);
+    mkOrderBook('甲书');
+    await pause(40);
+    mkOrderBook('丙书');
+
+    app = await launchApp({ libRoot: orderLib, dataDir: orderData });
+    page = await app.firstWindow({ timeout: 30000 });
+    hookPage(page);
+    await page.waitForSelector('[data-testid="shelf-app"]', { timeout: 20000 });
+    await page.waitForTimeout(700);
+    const shelfTitles = async () => page.locator('.book-card .book-title').allInnerTexts();
+    check(
+      '书架按加入时间先后排序：已有作品按目录创建先后（乙、甲、丙），不按书名重排',
+      JSON.stringify(await shelfTitles()) === JSON.stringify(['乙书', '甲书', '丙书']),
+      (await shelfTitles()).join(' / '),
+    );
+    const orderState0 = JSON.parse(fs.readFileSync(path.join(orderData, 'state.json'), 'utf8'));
+    const addedKeys0 = Object.keys(orderState0.bookAddedAt ?? {});
+    check(
+      'state.json.bookAddedAt 记录每本书首次加入书架的时间戳（按作品目录绝对路径）',
+      addedKeys0.length === 3 &&
+        addedKeys0.includes(path.resolve(orderLib, '乙书')) &&
+        addedKeys0.includes(path.resolve(orderLib, '甲书')) &&
+        addedKeys0.includes(path.resolve(orderLib, '丙书')) &&
+        addedKeys0.every(
+          (key) => typeof orderState0.bookAddedAt[key] === 'number' && orderState0.bookAddedAt[key] > 0,
+        ),
+      JSON.stringify(orderState0.bookAddedAt),
+    );
+
+    // 运行时往书库新放一本《丁书》（按书名应排最前），应追加在书架末尾
+    mkOrderBook('丁书');
+    await waitFor(async () => (await shelfTitles()).length === 4, { timeout: 8000, label: 'watcher adds 丁书' });
+    check(
+      '新加入书库的《丁书》排在书架最后（不按书名插到最前）',
+      JSON.stringify(await shelfTitles()) === JSON.stringify(['乙书', '甲书', '丙书', '丁书']),
+      (await shelfTitles()).join(' / '),
+    );
+    const orderState1 = JSON.parse(fs.readFileSync(path.join(orderData, 'state.json'), 'utf8'));
+    const addedAtFirst = orderState1.bookAddedAt[path.resolve(orderLib, '乙书')];
+    const addedAtDing = orderState1.bookAddedAt[path.resolve(orderLib, '丁书')];
+    check(
+      '新书的时间戳晚于原有作品，已有作品的时间戳保持不变',
+      addedAtDing > addedAtFirst &&
+        orderState1.bookAddedAt[path.resolve(orderLib, '甲书')] === addedAtFirst &&
+        orderState1.bookAddedAt[path.resolve(orderLib, '丙书')] === addedAtFirst,
+      `${addedAtFirst} -> ${addedAtDing}`,
+    );
+    await page.screenshot({ path: path.join(shotDir, '29-书架-按添加时间排序-1500.png') });
+
+    // 改书名不改加入顺序
+    const yiCard = page.locator('[data-testid="book-card"][data-book-dir="乙书"]');
+    await yiCard.locator('[data-testid="rename-book"]').click();
+    await page.waitForSelector('[data-testid="rename-dialog"]', { timeout: 4000 });
+    await page.locator('[data-testid="rename-input"]').fill('书山有路');
+    await page.locator('[data-testid="rename-save"]').click();
+    await waitFor(
+      async () =>
+        (await page.locator('[data-testid="rename-dialog"]').count()) === 0 &&
+        (await yiCard.locator('.book-title').innerText()) === '书山有路',
+      { timeout: 6000, label: 'rename 乙书 to 书山有路' },
+    );
+    check(
+      '改书名后位置不变（仍排第一），排序只看加入时间',
+      JSON.stringify(await shelfTitles()) === JSON.stringify(['书山有路', '甲书', '丙书', '丁书']),
+      (await shelfTitles()).join(' / '),
+    );
+
+    // 移除后重新加入：回到原来的位置（保留首次加入时间）
+    const jiaCard = page.locator('[data-testid="book-card"][data-book-dir="甲书"]');
+    await jiaCard.locator('[data-testid="remove-book"]').click();
+    await page.waitForSelector('[data-testid="remove-confirm-dialog"]', { timeout: 4000 });
+    await page.locator('[data-testid="remove-confirm-ok"]').click();
+    await waitFor(
+      async () =>
+        (await page.locator('[data-testid="remove-confirm-dialog"]').count()) === 0 &&
+        (await shelfTitles()).length === 3,
+      { timeout: 8000, label: 'remove 甲书' },
+    );
+    check(
+      '移除《甲书》后书架剩三本，顺序不变',
+      JSON.stringify(await shelfTitles()) === JSON.stringify(['书山有路', '丙书', '丁书']),
+      (await shelfTitles()).join(' / '),
+    );
+    await page.locator('[data-testid="open-settings"]').click();
+    await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 4000 });
+    await page.locator('[data-testid="restore-book"]').click();
+    await waitFor(
+      async () =>
+        (await page.locator('[data-testid="removed-book-item"]').count()) === 0 &&
+        (await shelfTitles()).length === 4,
+      { timeout: 8000, label: 'restore 甲书' },
+    );
+    check(
+      '重新加入《甲书》后回到原来的位置（保留首次加入时间）',
+      JSON.stringify(await shelfTitles()) === JSON.stringify(['书山有路', '甲书', '丙书', '丁书']),
+      (await shelfTitles()).join(' / '),
+    );
+    await page.locator('[data-testid="settings-close"]').click();
+    await waitFor(async () => (await page.locator('[data-testid="settings-modal"]').count()) === 0, {
+      label: 'order settings closed',
+    });
+
+    await app.close();
+    app = null;
+    app = await launchApp({ libRoot: orderLib, dataDir: orderData });
+    page = await app.firstWindow({ timeout: 30000 });
+    hookPage(page);
+    await page.waitForSelector('[data-testid="shelf-app"]', { timeout: 20000 });
+    await page.waitForTimeout(700);
+    check(
+      '重启后按添加时间排序保持不变',
+      JSON.stringify(await shelfTitles()) === JSON.stringify(['书山有路', '甲书', '丙书', '丁书']),
+      (await shelfTitles()).join(' / '),
+    );
+    await app.close();
+    app = null;
+  } finally {
+    await app?.close().catch(() => {});
+    app = null;
+    fs.rmSync(orderLib, { recursive: true, force: true });
+    fs.rmSync(orderData, { recursive: true, force: true });
   }
 
   check('渲染进程无未捕获异常', pageErrors.length === 0, pageErrors.join(' | '));

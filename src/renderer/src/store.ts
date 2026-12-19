@@ -93,7 +93,14 @@ export interface AppState {
   setShelfQuery: (query: string) => void;
   setSettingsOpen: (open: boolean) => void;
   rescan: () => Promise<void>;
-  chooseLibrary: () => Promise<void>;
+  /** 追加一个或多个书库目录（不覆盖已有书架） */
+  addLibrary: () => Promise<void>;
+  /** 从书库列表移除目录（不删除文件） */
+  removeLibraryRoot: (rootPath: string) => Promise<boolean>;
+  /** 从书库移除作品：只隐藏，不删除文件 */
+  removeBook: (bookId: string) => Promise<boolean>;
+  /** 把已移除的作品重新加入书库 */
+  restoreBook: (bookPath: string) => Promise<boolean>;
   /** 修改书名：写进书目录的 title.txt（不改目录名）；留空或等于目录名则删除 title.txt 恢复目录名 */
   renameBook: (bookId: string, title: string) => Promise<boolean>;
   pushNotice: (message: string, sub?: string) => void;
@@ -110,6 +117,11 @@ const selfSavedMtimes = new Map<string, number>();
 function errorText(error: unknown): string {
   if (error instanceof Error) return stripErrorPrefix(error.message);
   return stripErrorPrefix(String(error));
+}
+
+function basenameOf(target: string): string {
+  const parts = target.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? target;
 }
 
 function saveKey(bookId: string, chapterId: string): string {
@@ -171,6 +183,7 @@ export const useApp = create<AppState>()((set, get) => ({
   },
 
   applyLibrary: async (snapshot) => {
+    const previousTitle = get().library?.books.find((item) => item.id === get().activeBookId)?.title;
     set({ library: snapshot });
     const { activeBookId, activeChapterId, chapter } = get();
     if (!activeBookId || !activeChapterId) return;
@@ -179,7 +192,7 @@ export const useApp = create<AppState>()((set, get) => ({
 
     const book = snapshot.books.find((item) => item.id === activeBookId);
     if (!book) {
-      get().pushNotice(`《${activeBookId}》已不在书库中，已返回书架`);
+      get().pushNotice(`《${previousTitle ?? activeBookId}》已不在书库中，已返回书架`);
       get().closeBook();
       return;
     }
@@ -835,43 +848,104 @@ export const useApp = create<AppState>()((set, get) => ({
     }
   },
 
-  chooseLibrary: async () => {
+  addLibrary: async () => {
     set({ busy: true });
     try {
-      const result = await window.jiaoyue.chooseLibrary();
-      if (result.canceled || !result.library || !result.state) return;
-      loadSeq += 1;
-      reloadKey = null;
-      set({
-        library: result.library,
-        persisted: result.state,
-        pageMode: result.state.pageMode,
-        zoom: result.state.zoom,
-        activeBookId: null,
-        activeChapterId: null,
-        chapter: null,
-        chapterLoading: false,
-        chapterError: null,
-        draft: '',
-        dirty: false,
-        saving: false,
-        saveError: null,
-        lastSavedAt: null,
-        lastBackup: null,
-        conflict: null,
-        pendingLeave: null,
-        finalizing: false,
-        historyOpen: false,
-        versionCount: 0,
-        nav: 'shelf',
-        shelfQuery: '',
-        settingsOpen: false,
-      });
-      get().pushNotice(`已切换书库：${result.library.root}`);
+      const result = await window.jiaoyue.addLibrary();
+      if (result.canceled) return;
+      if (result.error) {
+        get().pushNotice(`添加书库失败：${result.error}`, '书库列表未改动');
+        return;
+      }
+      if (result.library) set({ library: result.library });
+      if (result.state) set({ persisted: result.state });
+      const total = result.library?.books.length ?? get().library?.books.length ?? 0;
+      if (result.added.length === 0) {
+        get().pushNotice(
+          '所选文件夹已经在书库里',
+          result.skipped.length > 0 ? result.skipped.join('、') : '没有添加新的书库目录',
+        );
+        return;
+      }
+      if (result.added.length === 1) {
+        get().pushNotice(
+          `已添加书库：${basenameOf(result.added[0])}`,
+          `目录：${result.added[0]} · 书架现有 ${total} 部作品`,
+        );
+      } else {
+        get().pushNotice(
+          `已添加 ${result.added.length} 个书库目录`,
+          `书架现有 ${total} 部作品${result.skipped.length ? `；${result.skipped.length} 个已在书库中` : ''}`,
+        );
+      }
     } catch (error) {
-      get().pushNotice(`切换书库失败：${errorText(error)}`);
+      get().pushNotice(`添加书库失败：${errorText(error)}`, '书库列表未改动');
     } finally {
       set({ busy: false });
+    }
+  },
+
+  removeLibraryRoot: async (rootPath) => {
+    set({ busy: true });
+    try {
+      const result = await window.jiaoyue.removeLibraryRoot(rootPath);
+      if (!result.ok) {
+        get().pushNotice(`移除书库目录失败：${result.error ?? '未知错误'}`, '书库列表未改动');
+        return false;
+      }
+      if (result.library) set({ library: result.library });
+      if (result.state) set({ persisted: result.state });
+      get().pushNotice(
+        '已从书库列表移除目录',
+        `${result.removed ?? rootPath} · 未删除任何文件`,
+      );
+      return true;
+    } catch (error) {
+      get().pushNotice(`移除书库目录失败：${errorText(error)}`, '书库列表未改动');
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  removeBook: async (bookId) => {
+    try {
+      const result = await window.jiaoyue.removeBook(bookId);
+      if (!result.ok) {
+        get().pushNotice(`从书库移除失败：${result.error ?? '未知错误'}`, '作品仍在书架上');
+        return false;
+      }
+      if (result.library) set({ library: result.library });
+      if (result.state) set({ persisted: result.state });
+      get().pushNotice(
+        `已从书库移除《${result.title ?? ''}》`,
+        '未删除文件，仍在原目录；可在「设置 → 已移除的作品」里重新加入',
+      );
+      return true;
+    } catch (error) {
+      get().pushNotice(`从书库移除失败：${errorText(error)}`, '作品仍在书架上');
+      return false;
+    }
+  },
+
+  restoreBook: async (bookPath) => {
+    try {
+      const result = await window.jiaoyue.restoreBook(bookPath);
+      if (!result.ok) {
+        get().pushNotice(`重新加入失败：${result.error ?? '未知错误'}`, '移除记录保持原样');
+        return false;
+      }
+      if (result.library) set({ library: result.library });
+      if (result.state) set({ persisted: result.state });
+      if (result.restored) {
+        get().pushNotice(`已重新加入《${result.title ?? ''}》`, '文件未改动，阅读进度仍保留');
+      } else {
+        get().pushNotice('已清除移除记录，但未找到作品文件夹', result.error ?? '可能已被移动或删除');
+      }
+      return true;
+    } catch (error) {
+      get().pushNotice(`重新加入失败：${errorText(error)}`, '移除记录保持原样');
+      return false;
     }
   },
 

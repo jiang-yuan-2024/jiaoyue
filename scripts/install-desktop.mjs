@@ -62,8 +62,17 @@ const appImageName = path.basename(appImagePath);
 const appsDir = path.join(home, 'Applications');
 fs.mkdirSync(appsDir, { recursive: true });
 const installedAppImage = path.join(appsDir, appImageName);
-fs.copyFileSync(appImagePath, installedAppImage);
-fs.chmodSync(installedAppImage, 0o755);
+// 先复制到同目录临时文件再 rename 原子替换：直接覆盖正在运行的 AppImage 会报 ETXTBSY。
+// 已打开的旧实例继续用旧文件，下次从桌面启动即为新版本。
+const stagedAppImage = `${installedAppImage}.${process.pid}.tmp`;
+fs.copyFileSync(appImagePath, stagedAppImage);
+fs.chmodSync(stagedAppImage, 0o755);
+try {
+  fs.renameSync(stagedAppImage, installedAppImage);
+} catch (error) {
+  fs.rmSync(stagedAppImage, { force: true });
+  throw error;
+}
 
 // 3. 安装图标到 hicolor 主题
 const iconSrc = path.join(root, 'build', 'icon.png');

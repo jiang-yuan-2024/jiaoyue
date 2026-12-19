@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type {
+  AddLibraryResult,
   BootstrapPayload,
   ChapterContent,
   ChapterVersionContent,
@@ -9,13 +10,22 @@ import type {
   FinalizeResult,
   LibrarySnapshot,
   PersistedState,
+  RemoveBookResult,
+  RemoveLibraryRootResult,
+  RestoreBookResult,
   RestoreVersionResult,
   SaveChapterResult,
   SetBookTitleResult,
   UiPrefs,
 } from '../shared/types';
 import { decodeTextBuffer, encodingLabel } from './encoding';
-import { TITLE_FILE_NAME, normalizeBookTitle, scanLibrary } from './library';
+import {
+  TITLE_FILE_NAME,
+  mergeRootScans,
+  normalizeBookTitle,
+  scanLibraryRoot,
+  type LibraryRootScan,
+} from './library';
 import { finalizeChapterFile, findBackups, restoreBackupFile, saveChapterFile } from './saver';
 import { StateStore, clampZoom, ensureBookProgress, normalizePageMode } from './state';
 import { LibraryWatcher } from './watcher';
@@ -48,7 +58,6 @@ export class AppService {
   private readonly stateStore: StateStore;
   private readonly watcher: LibraryWatcher;
   private library: LibrarySnapshot | null = null;
-  private currentRoot: string;
   private refreshQueue: Promise<void> = Promise.resolve();
   private emitLibrary: ((snapshot: LibrarySnapshot) => void) | null = null;
   private readonly appVersion: string;
@@ -56,33 +65,34 @@ export class AppService {
   constructor(options: AppServiceOptions) {
     this.appVersion = options.appVersion;
     this.stateStore = new StateStore(options.userDataDir);
+    this.ensureInitialRoots(options);
+    this.watcher = new LibraryWatcher(() => {
+      void this.refreshLibrary(true);
+    });
+  }
 
+  /** 首次启动时确定初始书库目录；迁移旧版 state.json 的单个 libraryRoot */
+  private ensureInitialRoots(options: AppServiceOptions): void {
     const state = this.stateStore.get();
+    if (state.librariesInitialized) return;
+
+    const seeds: string[] = [];
     const envRoot = options.envLibraryRoot?.trim();
-    let root: string | null = null;
     if (envRoot) {
-      root = path.resolve(envRoot);
-    } else if (state.libraryRoot) {
-      root = state.libraryRoot;
+      seeds.push(path.resolve(envRoot));
     } else if (
       options.workspaceLibraryCandidate &&
       fs.existsSync(options.workspaceLibraryCandidate)
     ) {
-      root = options.workspaceLibraryCandidate;
+      seeds.push(path.resolve(options.workspaceLibraryCandidate));
     } else {
-      root = path.join(options.documentsDir, '校阅书库');
-      fs.mkdirSync(root, { recursive: true });
+      const dir = path.join(options.documentsDir, '校阅书库');
+      fs.mkdirSync(dir, { recursive: true });
+      seeds.push(path.resolve(dir));
     }
-
-    this.currentRoot = root;
-    if (state.libraryRoot !== root) {
-      this.stateStore.update((draft) => {
-        draft.libraryRoot = root;
-      });
-    }
-
-    this.watcher = new LibraryWatcher(() => {
-      void this.refreshLibrary(true);
+    this.stateStore.update((draft) => {
+      draft.libraryRoots = seeds;
+      draft.librariesInitialized = true;
     });
   }
 
@@ -91,8 +101,10 @@ export class AppService {
   }
 
   async init(): Promise<void> {
-    this.library = await scanLibrary(this.currentRoot, true);
-    this.watcher.start(this.currentRoot);
+    const { snapshot } = await this.scanAll();
+    this.library = snapshot;
+    this.migrateLegacyProgress(snapshot);
+    this.watcher.start(this.stateStore.get().libraryRoots);
   }
 
   close(): void {
@@ -107,20 +119,98 @@ export class AppService {
   }
 
   getBootstrap(): BootstrapPayload {
+    const library = this.getCurrentLibrary();
     return {
-      library: this.getCurrentLibrary(),
+      library,
       state: this.stateStore.get(),
       appVersion: this.appVersion,
-      watching: true,
+      watching: library.watching,
     };
   }
 
-  /** 串行重扫并广播，避免文件监听与手动刷新互相覆盖 */
+  private rootsSignature(roots: string[]): string {
+    return roots.map((root) => path.resolve(root)).join('\u0000');
+  }
+
+  /** 扫描全部书库目录并按绝对路径合并（排除已从书库移除的作品） */
+  private async scanAll(): Promise<{ snapshot: LibrarySnapshot; signature: string }> {
+    const roots = this.stateStore.get().libraryRoots.map((root) => path.resolve(root));
+    const signature = this.rootsSignature(roots);
+    const scans: LibraryRootScan[] = await Promise.all(
+      roots.map((root) => scanLibraryRoot(root)),
+    );
+    this.stampBookAddedAt(scans);
+    const removed = this.stateStore.get().removedBooks;
+    const snapshot = mergeRootScans(scans, removed, roots.length > 0);
+    return { snapshot, signature };
+  }
+
+  /**
+   * 确定各作品“加入书架的时间”：首次扫描到的作品记下当前时间并写入 state.bookAddedAt，
+   * 以后不再改变（改书名、编辑章节、移除后重新加入、移除目录后重新添加都保持原来的顺序）。
+   * 同一次扫描里一起出现的作品时间相同，排序时再按目录创建时间分先后。
+   */
+  private stampBookAddedAt(scans: LibraryRootScan[]): void {
+    const known = { ...this.stateStore.get().bookAddedAt };
+    let changed = false;
+    const stamp = Date.now();
+    for (const scan of scans) {
+      for (const book of scan.books) {
+        const key = path.resolve(book.path);
+        let addedAt = known[key];
+        if (!(typeof addedAt === 'number' && Number.isFinite(addedAt) && addedAt > 0)) {
+          addedAt = stamp;
+          known[key] = addedAt;
+          changed = true;
+        }
+        book.addedAt = addedAt;
+      }
+    }
+    if (changed) {
+      this.stateStore.update((draft) => {
+        draft.bookAddedAt = known;
+      });
+    }
+  }
+
+  /**
+   * 旧版 state.json 的阅读进度键是书目录名；新版书籍 id 为 “目录名@路径哈希”。
+   * 首次扫描后按目录名把旧进度迁移到新 id，避免老用户丢失已读与位置。
+   */
+  private migrateLegacyProgress(snapshot: LibrarySnapshot): void {
+    const state = this.stateStore.get();
+    const moves: Array<{ from: string; to: string }> = [];
+    for (const book of snapshot.books) {
+      if (book.id === book.dirName) continue;
+      if (!Object.prototype.hasOwnProperty.call(state.books, book.dirName)) continue;
+      if (Object.prototype.hasOwnProperty.call(state.books, book.id)) continue;
+      moves.push({ from: book.dirName, to: book.id });
+    }
+    let nextLastBookId = state.lastBookId;
+    if (nextLastBookId && !snapshot.books.some((book) => book.id === nextLastBookId)) {
+      const legacyMatch = snapshot.books.find((book) => book.dirName === nextLastBookId);
+      if (legacyMatch) nextLastBookId = legacyMatch.id;
+    }
+    const lastChanged = nextLastBookId !== state.lastBookId;
+    if (moves.length === 0 && !lastChanged) return;
+    this.stateStore.update((draft) => {
+      for (const { from, to } of moves) {
+        if (draft.books[from] && !draft.books[to]) {
+          draft.books[to] = draft.books[from];
+          delete draft.books[from];
+        }
+      }
+      if (lastChanged) draft.lastBookId = nextLastBookId;
+    });
+  }
+
+  /** 串行重扫全部书库并广播，避免文件监听与手动刷新互相覆盖 */
   refreshLibrary(broadcast = true): Promise<LibrarySnapshot> {
     const run = async (): Promise<void> => {
-      const root = this.currentRoot;
-      const snapshot = await scanLibrary(root, true);
-      if (root !== this.currentRoot) return; // 扫描期间已切换书库
+      const { snapshot, signature } = await this.scanAll();
+      if (signature !== this.rootsSignature(this.stateStore.get().libraryRoots)) {
+        return; // 扫描期间书库列表已变，由后续刷新接管
+      }
       this.library = snapshot;
       if (broadcast) this.emitLibrary?.(snapshot);
     };
@@ -128,14 +218,157 @@ export class AppService {
     return this.refreshQueue.then(() => this.getCurrentLibrary());
   }
 
-  async switchLibrary(newRoot: string): Promise<LibrarySnapshot> {
-    const root = path.resolve(newRoot);
-    this.stateStore.update((draft) => {
-      draft.libraryRoot = root;
-    });
-    this.currentRoot = root;
-    this.watcher.start(root);
-    return this.refreshLibrary(true);
+  /** 追加一个或多个书库目录（已存在的跳过）；不清空已有书架，也不改变现有书籍的已读进度 */
+  async addLibraryRoots(rawRoots: unknown): Promise<AddLibraryResult> {
+    try {
+      if (!Array.isArray(rawRoots)) throw new Error('书库目录无效');
+      const state = this.stateStore.get();
+      const existing = new Set(state.libraryRoots.map((root) => path.resolve(root)));
+      const added: string[] = [];
+      const skipped: string[] = [];
+      for (const raw of rawRoots) {
+        if (typeof raw !== 'string' || !raw.trim()) continue;
+        const resolved = path.resolve(raw.trim());
+        if (existing.has(resolved)) {
+          skipped.push(resolved);
+          continue;
+        }
+        existing.add(resolved);
+        added.push(resolved);
+      }
+      if (added.length > 0) {
+        this.stateStore.update((draft) => {
+          draft.libraryRoots = [
+            ...draft.libraryRoots.map((root) => path.resolve(root)),
+            ...added,
+          ];
+          draft.librariesInitialized = true;
+        });
+        this.watcher.start(this.stateStore.get().libraryRoots);
+      }
+      const library = added.length > 0 ? await this.refreshLibrary(true) : this.getCurrentLibrary();
+      return {
+        canceled: false,
+        added,
+        skipped,
+        library,
+        state: this.stateStore.get(),
+        watching: library.watching,
+      };
+    } catch (error) {
+      return {
+        canceled: false,
+        added: [],
+        skipped: [],
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  /** 从书库列表移除一个目录（不删除磁盘文件；该目录下的作品从书架隐藏） */
+  async removeLibraryRoot(rawRoot: unknown): Promise<RemoveLibraryRootResult> {
+    try {
+      if (typeof rawRoot !== 'string' || !rawRoot.trim()) throw new Error('书库目录无效');
+      const resolved = path.resolve(rawRoot.trim());
+      const state = this.stateStore.get();
+      if (!state.libraryRoots.some((root) => path.resolve(root) === resolved)) {
+        throw new Error('该书库目录不在列表中');
+      }
+      this.stateStore.update((draft) => {
+        draft.libraryRoots = draft.libraryRoots.filter(
+          (root) => path.resolve(root) !== resolved,
+        );
+        draft.removedBooks = draft.removedBooks.filter(
+          (item) => path.resolve(item.root) !== resolved,
+        );
+      });
+      this.watcher.start(this.stateStore.get().libraryRoots);
+      const library = await this.refreshLibrary(true);
+      const latest = this.stateStore.get();
+      if (latest.lastBookId && !library.books.some((book) => book.id === latest.lastBookId)) {
+        this.stateStore.update((draft) => {
+          draft.lastBookId = null;
+        });
+      }
+      return {
+        ok: true,
+        removed: resolved,
+        library,
+        state: this.stateStore.get(),
+      };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /** 从书库移除作品：只写入移除记录并从书架隐藏，不改动磁盘上的任何文件 */
+  async removeBook(rawBookId: unknown): Promise<RemoveBookResult> {
+    try {
+      assertSafeId(rawBookId, '书籍标识');
+      const book = this.getCurrentLibrary().books.find((item) => item.id === rawBookId);
+      if (!book) throw new Error('这本书已不在书库中');
+      const bookPath = path.resolve(book.path);
+      this.stateStore.update((draft) => {
+        if (!draft.removedBooks.some((item) => path.resolve(item.path) === bookPath)) {
+          draft.removedBooks.push({
+            path: bookPath,
+            title: book.title,
+            root: path.resolve(book.root),
+            removedAt: Date.now(),
+          });
+        }
+        if (draft.lastBookId === book.id) draft.lastBookId = null;
+      });
+      const library = await this.refreshLibrary(true);
+      return {
+        ok: true,
+        title: book.title,
+        path: bookPath,
+        library,
+        state: this.stateStore.get(),
+      };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /** 把已移除的作品重新加入书库（只删除移除记录并重扫，不动文件） */
+  async restoreBook(rawPath: unknown): Promise<RestoreBookResult> {
+    try {
+      if (typeof rawPath !== 'string' || !rawPath.trim()) throw new Error('作品路径无效');
+      const resolved = path.resolve(rawPath.trim());
+      const entry = this.stateStore
+        .get()
+        .removedBooks.find((item) => path.resolve(item.path) === resolved);
+      if (!entry) {
+        return {
+          ok: false,
+          error: '没有找到对应的移除记录',
+          library: this.getCurrentLibrary(),
+          state: this.stateStore.get(),
+        };
+      }
+      this.stateStore.update((draft) => {
+        draft.removedBooks = draft.removedBooks.filter(
+          (item) => path.resolve(item.path) !== resolved,
+        );
+      });
+      const library = await this.refreshLibrary(true);
+      const restored = library.books.some((book) => path.resolve(book.path) === resolved);
+      return {
+        ok: true,
+        restored,
+        title: entry.title,
+        path: resolved,
+        library,
+        state: this.stateStore.get(),
+        ...(restored
+          ? {}
+          : { error: '作品文件夹不存在或已不在书库目录中，已清除移除记录' }),
+      };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   rescan(): Promise<LibrarySnapshot> {
@@ -266,7 +499,7 @@ export class AppService {
       if (!book) throw new Error('这本书已不在当前书库中');
 
       const normalized = normalizeBookTitle(title);
-      const useCustom = normalized.length > 0 && normalized !== book.id;
+      const useCustom = normalized.length > 0 && normalized !== book.dirName;
       const target = path.join(book.path, TITLE_FILE_NAME);
 
       if (useCustom) {
@@ -284,7 +517,7 @@ export class AppService {
         }
       } else {
         if (!book.customTitle) {
-          return { ok: true, title: book.id, customTitle: false, unchanged: true, library };
+          return { ok: true, title: book.dirName, customTitle: false, unchanged: true, library };
         }
         await fsp.rm(target, { force: true });
       }
@@ -293,7 +526,7 @@ export class AppService {
       const updated = snapshot.books.find((item) => item.id === bookId);
       return {
         ok: true,
-        title: updated?.title ?? (useCustom ? normalized : book.id),
+        title: updated?.title ?? (useCustom ? normalized : book.dirName),
         customTitle: updated?.customTitle ?? useCustom,
         library: snapshot,
       };

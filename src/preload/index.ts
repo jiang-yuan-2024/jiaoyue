@@ -1,15 +1,18 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc';
 import type {
+  AddLibraryResult,
   BootstrapPayload,
   ChapterContent,
   ChapterVersionContent,
   ChapterVersionsResult,
-  ChooseLibraryResult,
   FinalizeResult,
   JiaoyueApi,
   LibrarySnapshot,
   PersistedState,
+  RemoveBookResult,
+  RemoveLibraryRootResult,
+  RestoreBookResult,
   RestoreVersionResult,
   SaveChapterResult,
   SetBookTitleResult,
@@ -18,7 +21,13 @@ import type {
 
 const api: JiaoyueApi = {
   bootstrap: () => ipcRenderer.invoke(IPC.bootstrap) as Promise<BootstrapPayload>,
-  chooseLibrary: () => ipcRenderer.invoke(IPC.chooseLibrary) as Promise<ChooseLibraryResult>,
+  addLibrary: () => ipcRenderer.invoke(IPC.addLibrary) as Promise<AddLibraryResult>,
+  removeLibraryRoot: (rootPath: string) =>
+    ipcRenderer.invoke(IPC.removeLibraryRoot, rootPath) as Promise<RemoveLibraryRootResult>,
+  removeBook: (bookId: string) =>
+    ipcRenderer.invoke(IPC.removeBook, bookId) as Promise<RemoveBookResult>,
+  restoreBook: (bookPath: string) =>
+    ipcRenderer.invoke(IPC.restoreBook, bookPath) as Promise<RestoreBookResult>,
   rescanLibrary: () => ipcRenderer.invoke(IPC.rescanLibrary) as Promise<LibrarySnapshot>,
   getChapter: (bookId: string, chapterId: string) =>
     ipcRenderer.invoke(IPC.getChapter, bookId, chapterId) as Promise<ChapterContent>,
